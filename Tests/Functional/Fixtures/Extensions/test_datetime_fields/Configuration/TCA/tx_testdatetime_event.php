@@ -69,6 +69,16 @@ return [
                 'dbType' => 'time',
             ],
         ],
+        // In a non-nullable TIME column TYPO3 reads 00:00:00 as "no time"
+        'native_time_not_null' => [
+            'label' => 'Native time, not nullable',
+            'config' => [
+                'type' => 'datetime',
+                'format' => 'time',
+                'dbType' => 'time',
+                'nullable' => false,
+            ],
+        ],
         'slots' => [
             'label' => 'Slots',
             'config' => [
@@ -81,7 +91,7 @@ return [
     ],
     'types' => [
         0 => [
-            'showitem' => 'title, event_datetime, event_date, event_time, native_datetime, native_date, native_time, slots',
+            'showitem' => 'title, event_datetime, event_date, event_time, native_datetime, native_date, native_time, native_time_not_null, slots',
         ],
     ],
 ];

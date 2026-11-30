@@ -6,6 +6,7 @@ CREATE TABLE tx_testdatetime_event (
     native_datetime datetime DEFAULT NULL,
     native_date date DEFAULT NULL,
     native_time time DEFAULT NULL,
+    native_time_not_null time DEFAULT '00:00:00' NOT NULL,
     slots int(11) unsigned DEFAULT '0' NOT NULL
 );
 

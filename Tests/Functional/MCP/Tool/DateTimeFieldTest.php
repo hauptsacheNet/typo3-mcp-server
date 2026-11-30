@@ -310,6 +310,33 @@ class DateTimeFieldTest extends FunctionalTestCase
         $this->assertSame('14:30', $record['native_time']);
     }
 
+    /**
+     * In a nullable TIME column NULL is "no time", so midnight is a value. TYPO3 13.4
+     * DataHandler turns the string "00:00:00" into NULL there (it compares with the
+     * column's empty value), "00:00" it stores as 00:00:00.
+     */
+    public function testMidnightInANullableNativeTimeColumnIsKept(): void
+    {
+        $uid = $this->write(self::TABLE, ['title' => 'Event', 'native_time' => '00:00']);
+
+        $this->assertSame('00:00:00', BackendUtility::getRecordWSOL(self::TABLE, $uid)['native_time']);
+        $this->assertSame('00:00', $this->read(self::TABLE, $uid)['native_time']);
+    }
+
+    /**
+     * In a non-nullable TIME column TYPO3 reads 00:00:00 as "no time" (DateTimeFactory),
+     * and the backend form shows the field empty.
+     */
+    public function testMidnightInANonNullableNativeTimeColumnIsEmpty(): void
+    {
+        $uid = $this->write(self::TABLE, ['title' => 'Event', 'native_time_not_null' => '00:00']);
+        $this->assertSame('00:00:00', BackendUtility::getRecordWSOL(self::TABLE, $uid)['native_time_not_null']);
+        $this->assertNull($this->read(self::TABLE, $uid)['native_time_not_null']);
+
+        $uid = $this->write(self::TABLE, ['title' => 'Event', 'native_time_not_null' => '02:30']);
+        $this->assertSame('02:30', $this->read(self::TABLE, $uid)['native_time_not_null']);
+    }
+
     public function testEmbeddedChildDatetimeIsConverted(): void
     {
         $uid = $this->write(self::TABLE, [
@@ -402,7 +429,7 @@ class DateTimeFieldTest extends FunctionalTestCase
         $uid = $this->write(self::TABLE, ['title' => 'Event without dates']);
 
         $record = $this->read(self::TABLE, $uid);
-        foreach (['event_datetime', 'event_date', 'event_time', 'native_datetime', 'native_date', 'native_time'] as $field) {
+        foreach (['event_datetime', 'event_date', 'event_time', 'native_datetime', 'native_date', 'native_time', 'native_time_not_null'] as $field) {
             $this->assertArrayHasKey($field, $record);
             $this->assertNull($record[$field], $field);
         }

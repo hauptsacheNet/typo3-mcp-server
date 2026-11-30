@@ -171,7 +171,7 @@ class DateTimeFieldService
                 return (int)$value;
             }
             $dateTime = $isTime
-                ? new \DateTimeImmutable(gmdate('Y-m-d\TH:i:s', (int)$value))
+                ? $this->createTimeOfDay(gmdate('H:i:s', (int)$value))
                 : $this->createFromTimestamp((int)$value);
         } elseif (is_string($value)) {
             $dateTime = $this->parse(trim($value), $isTime);
@@ -190,6 +190,11 @@ class DateTimeFieldService
             $dateTime = $dateTime->setTime(0, 0, 0);
         }
 
+        if ($dbType === 'time' && $dateTime->format('H:i:s') === '00:00:00') {
+            // TYPO3 13.4 DataHandler compares the string with the column's empty value
+            // "00:00:00" and stores NULL instead; "00:00" it stores as 00:00:00
+            return '00:00';
+        }
         if ($dbType !== null) {
             return $dateTime->format(QueryHelper::getDateTimeFormats()[$dbType]['format']);
         }
@@ -245,8 +250,12 @@ class DateTimeFieldService
             }
             // Time fields hold seconds since midnight, independent of any timezone
             return $isTime
-                ? new \DateTimeImmutable(gmdate('Y-m-d\TH:i:s', (int)$value))
+                ? $this->createTimeOfDay(gmdate('H:i:s', (int)$value))
                 : $this->createFromTimestamp((int)$value);
+        }
+
+        if ($settings['dbType'] === 'time') {
+            return preg_match(self::TIME_PATTERN, (string)$value) ? $this->createTimeOfDay((string)$value) : null;
         }
 
         // Native columns hold server local time like "2026-11-27 10:00:00"
@@ -267,8 +276,23 @@ class DateTimeFieldService
             // 0 is "no date" in a non-nullable int column, like in DataHandler
             return !$settings['nullable'] && MathUtility::canBeInterpretedAsInteger($value) && (int)$value === 0;
         }
-        // Legacy empty values of native columns
-        return $dbType !== 'time' && $value === QueryHelper::getDateTimeFormats()[$dbType]['empty'];
+        if ($dbType === 'time') {
+            // NULL is "no time" in a nullable TIME column, so midnight is a value there.
+            // In a non-nullable one TYPO3 (DateTimeFactory) reads midnight as empty.
+            return !$settings['nullable'] && is_string($value)
+                && preg_match('/^00:00(?::00)?$/', $value) === 1;
+        }
+        // Legacy empty values of native DATE/DATETIME columns
+        return $value === QueryHelper::getDateTimeFormats()[$dbType]['empty'];
+    }
+
+    /**
+     * A time of day ("14:30" or "14:30:15") on 1970-01-01 in UTC: a fixed date in a
+     * zone without DST, so no DST gap of the current day moves the wall-clock time.
+     */
+    private function createTimeOfDay(string $time): \DateTimeImmutable
+    {
+        return new \DateTimeImmutable('1970-01-01T' . $time, new \DateTimeZone('UTC'));
     }
 
     private function parse(string $value, bool $timeOnly): ?\DateTimeImmutable
@@ -278,7 +302,7 @@ class DateTimeFieldService
             if ($hours > 23 || $minutes > 59 || $seconds > 59) {
                 return null;
             }
-            return new \DateTimeImmutable(sprintf('1970-01-01T%02d:%02d:%02d', $hours, $minutes, $seconds));
+            return $this->createTimeOfDay(sprintf('%02d:%02d:%02d', $hours, $minutes, $seconds));
         }
 
         if (!preg_match(self::DATE_PATTERN, $value)) {
