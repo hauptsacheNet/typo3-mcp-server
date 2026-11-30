@@ -1095,9 +1095,16 @@ class WriteTableTool extends AbstractRecordTool
             return $this->createErrorResult('Table ' . $table . ' does not have a translation parent field configured');
         }
 
-        // Get the record to be translated
+        // Get the record to be translated. One the user may not read is refused
+        // like a missing one, before anything about it is checked.
         $record = BackendUtility::getRecord($table, $uid);
-        if (!$record) {
+        $readableRecord = $record;
+        if (is_array($readableRecord)) {
+            BackendUtility::workspaceOL($table, $readableRecord);
+        }
+        if (!$record || !is_array($readableRecord)
+            || !GeneralUtility::makeInstance(PageAccessService::class)->isRecordReadable($table, $readableRecord)
+        ) {
             return $this->createErrorResult('Record not found');
         }
 
@@ -1365,6 +1372,12 @@ class WriteTableTool extends AbstractRecordTool
                 if (!is_array($currentRecord)) {
                     $currentRecord = $existingRecord;
                 }
+            }
+            // A record the user may not read is refused like a missing one, before its
+            // stored values (record type, display conditions, ...) decide any check:
+            // the outcome of those checks would reveal its content otherwise.
+            if ($currentRecord === [] || !GeneralUtility::makeInstance(PageAccessService::class)->isRecordReadable($table, $currentRecord)) {
+                return "Record {$uid} not found in table '{$table}'";
             }
             // The stored record decides which fields were shown before this write
             $recordShownBefore = $currentRecord;

@@ -67,7 +67,7 @@ class DisplayConditionService
             switch ($parts[0]) {
                 case 'FIELD':
                     $fieldName = $parts[1] ?? '';
-                    $formValue = $this->getFormValue($table, $fieldName, $rawRow);
+                    $formValue = $this->getFormValue($table, $fieldName, $rawRow, $isNew);
                     if ($formValue === false) {
                         return null;
                     }
@@ -257,7 +257,7 @@ class DisplayConditionService
      *
      * @return array{value: mixed}|false false if the value cannot be judged on the raw record
      */
-    private function getFormValue(string $table, string $fieldName, array $row): array|false
+    private function getFormValue(string $table, string $fieldName, array $row, bool $isNew): array|false
     {
         // Sheet references only exist within flex forms
         if ($fieldName === '' || str_contains($fieldName, '.')) {
@@ -282,7 +282,7 @@ class DisplayConditionService
             if ($type === 'category') {
                 return ['value' => $selected];
             }
-            return $this->getAvailableSelectValues($table, $fieldName, $config, $selected, $row);
+            return $this->getAvailableSelectValues($table, $fieldName, $config, $selected, $row, $isNew);
         }
         if (is_bool($value)) {
             $value = (int)$value;
@@ -300,9 +300,18 @@ class DisplayConditionService
      *
      * @return array{value: list<mixed>}|false false if the items cannot be resolved
      */
-    private function getAvailableSelectValues(string $table, string $fieldName, array $config, array $selected, array $row): array|false
+    private function getAvailableSelectValues(string $table, string $fieldName, array $config, array $selected, array $row, bool $isNew): array|false
     {
-        $items = GeneralUtility::makeInstance(SelectItemResolver::class)->resolveSelectItems($table, $fieldName, $row);
+        // An existing record is compiled as when editing it, so an itemsProcFunc
+        // that depends on its uid (or on editing) offers the same items
+        $existingUid = null;
+        if (!$isNew) {
+            $existingUid = (int)($row['uid'] ?? 0);
+            if ($existingUid <= 0) {
+                return false;
+            }
+        }
+        $items = GeneralUtility::makeInstance(SelectItemResolver::class)->resolveSelectItems($table, $fieldName, $row, $existingUid);
         if ($items === null) {
             return false;
         }

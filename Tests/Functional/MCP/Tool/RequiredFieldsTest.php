@@ -7,6 +7,7 @@ namespace Hn\McpServer\Tests\Functional\MCP\Tool;
 use Hn\McpServer\MCP\Tool\Record\GetTableSchemaTool;
 use Hn\McpServer\MCP\Tool\Record\WriteTableTool;
 use Hn\McpServer\Service\DisplayConditionService;
+use Hn\McpServer\Tests\Functional\Fixtures\ExistingRecordOnlyItems;
 use Hn\McpServer\Tests\Functional\AbstractFunctionalTest;
 use TYPO3\CMS\Backend\Utility\BackendUtility;
 use TYPO3\CMS\Core\Core\Environment;
@@ -947,6 +948,27 @@ class RequiredFieldsTest extends AbstractFunctionalTest
         $this->assertFalse($service->evaluate('tt_content', 'FIELD:header_layout:=:2', $row + ['header_layout' => '2'], false));
         // Available values still decide as usual
         $this->assertTrue($service->evaluate('tt_content', 'FIELD:header_layout:=:3', $row + ['header_layout' => '3'], false));
+    }
+
+    public function testSelectItemsOfAnExistingRecordAreResolvedForThatRecord(): void
+    {
+        $GLOBALS['TCA']['tt_content']['columns']['header_layout']['config']['itemsProcFunc']
+            = \Hn\McpServer\Tests\Functional\Fixtures\ExistingRecordOnlyItems::class . '->addItems';
+        $this->getConnectionForTable('tt_content')->insert('tt_content', [
+            'uid' => 500,
+            'pid' => 1,
+            'CType' => self::STAGE_TYPE,
+            'header' => 'Existing',
+            'header_layout' => ExistingRecordOnlyItems::VALUE,
+        ]);
+        $service = GeneralUtility::makeInstance(DisplayConditionService::class);
+        $condition = 'FIELD:header_layout:=:' . ExistingRecordOnlyItems::VALUE;
+        $row = ['uid' => 500, 'pid' => 1, 'CType' => self::STAGE_TYPE, 'header_layout' => ExistingRecordOnlyItems::VALUE];
+
+        // The item exists while the record is edited, so the backend keeps the value
+        $this->assertTrue($service->evaluate('tt_content', $condition, $row, false));
+        // A new record does not get that item, the value is dropped
+        $this->assertFalse($service->evaluate('tt_content', $condition, ['uid' => 0] + $row, true));
     }
 
     private function createValidElement(): int

@@ -379,8 +379,9 @@ class WriteTableToolErrorTest extends FunctionalTestCase
             ]
         ]);
         
-        // The tool should handle this gracefully - DataHandler will fail
-        $this->assertFalse($result->isError, json_encode($result->jsonSerialize()));
+        // Refused instead of reporting an update that never happened
+        $this->assertTrue($result->isError, json_encode($result->jsonSerialize()));
+        $this->assertStringContainsString("Record 99999 not found in table 'pages'", $result->content[0]->text);
         
         // But the record shouldn't actually be created
         $record = BackendUtility::getRecord('pages', 99999);
