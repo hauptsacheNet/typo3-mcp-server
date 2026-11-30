@@ -1481,7 +1481,7 @@ class WriteTableTool extends AbstractRecordTool
                     $validationError = $this->validateEmbeddedChildRequiredFields(
                         $foreignTable,
                         $data[$fieldName],
-                        $effectivePid,
+                        $this->resolveInlineChildValidationPid($table, $action, $uid, $effectivePid),
                         $this->getInlineOwnershipFields($fieldConfig['config'], $table)
                     );
                     if ($validationError !== null) {
@@ -2188,6 +2188,25 @@ class WriteTableTool extends AbstractRecordTool
             }
         }
         return $parents;
+    }
+
+    /**
+     * The page whose TSconfig the required-field check of embedded children has to
+     * use: the one the children are stored on (resolveInlineChildPid()), because
+     * TCAdefaults and TCEFORM of that page are what the backend form applies to them.
+     *
+     * Only an existing page stores its children somewhere else than its own pid. A
+     * page being created has no uid and no stored TSconfig yet; the backend form
+     * resolves the configuration of a new page at its parent page as well. Any other record shares its pid
+     * with its children, and $effectivePid already is the pid after a move.
+     */
+    protected function resolveInlineChildValidationPid(string $table, string $action, ?int $uid, int $effectivePid): int
+    {
+        if ($table !== 'pages' || $action === 'create' || $uid === null) {
+            return $effectivePid;
+        }
+
+        return $this->resolveInlineChildPid($table, $uid);
     }
 
     /**
