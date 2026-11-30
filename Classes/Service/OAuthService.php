@@ -9,6 +9,7 @@ use TYPO3\CMS\Core\Configuration\ExtensionConfiguration;
 use TYPO3\CMS\Core\Database\Connection;
 use TYPO3\CMS\Core\Database\ConnectionPool;
 use TYPO3\CMS\Core\Log\LogManager;
+use TYPO3\CMS\Core\Registry;
 use TYPO3\CMS\Core\Utility\GeneralUtility;
 use TYPO3\CMS\Core\Authentication\BackendUserAuthentication;
 use Psr\Http\Message\ServerRequestInterface;
@@ -26,6 +27,7 @@ class OAuthService
      */
     public const REDIRECT_URI_LOOPBACK_SENTINEL = 'loopback:*';
     private const CLIENTS_TABLE = 'tx_mcpserver_oauth_clients';
+    private const CLEANUP_INTERVAL_SECONDS = 3600;
     private const CODE_EXPIRY_SECONDS = 600; // 10 minutes
 
     /**
@@ -583,6 +585,25 @@ class OAuthService
             ['deleted' => 1, 'tstamp' => time()],
             ['be_user_uid' => $beUserId]
         );
+    }
+
+    /**
+     * {@see self::cleanupExpired()}, at most once per
+     * {@see self::CLEANUP_INTERVAL_SECONDS}. Called while the server is in use
+     * (after a token was issued), so installations need no scheduler task for
+     * it, and the cleanup runs exactly where OAuth is used.
+     */
+    public function cleanupExpiredOccasionally(): void
+    {
+        $registry = GeneralUtility::makeInstance(Registry::class);
+        $now = time();
+        $lastRun = (int)$registry->get('tx_mcpserver', 'oauthCleanupLastRun', 0);
+        if ($now - $lastRun < self::CLEANUP_INTERVAL_SECONDS) {
+            return;
+        }
+        // Recorded before running, so concurrent requests do not all start it
+        $registry->set('tx_mcpserver', 'oauthCleanupLastRun', $now);
+        $this->cleanupExpired();
     }
 
     /**
