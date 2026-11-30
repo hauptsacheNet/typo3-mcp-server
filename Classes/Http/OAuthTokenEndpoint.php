@@ -9,7 +9,6 @@ use Psr\Http\Message\ResponseInterface;
 use Psr\Http\Message\ServerRequestInterface;
 use TYPO3\CMS\Core\Http\Response;
 use TYPO3\CMS\Core\Http\Stream;
-use TYPO3\CMS\Core\Log\LogManager;
 use TYPO3\CMS\Core\Utility\GeneralUtility;
 
 /**
@@ -18,6 +17,7 @@ use TYPO3\CMS\Core\Utility\GeneralUtility;
 class OAuthTokenEndpoint
 {
     use CorsHeadersTrait;
+    use ServerErrorLoggingTrait;
 
     public function __invoke(ServerRequestInterface $request): ResponseInterface
     {
@@ -117,8 +117,7 @@ class OAuthTokenEndpoint
             // The endpoint is reachable without authentication, and exception
             // messages carry internals (file paths, SQL, table names). They
             // belong in the log, the caller gets a generic answer.
-            GeneralUtility::makeInstance(LogManager::class)->getLogger(__CLASS__)
-                ->error('OAuth token request failed: ' . $e->getMessage(), ['exception' => $e]);
+            $this->logServerError('OAuth token request failed', $e);
             return $this->createErrorResponse($request, 'server_error', 'The token request could not be processed.', 500);
         }
     }

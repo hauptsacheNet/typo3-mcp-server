@@ -15,7 +15,6 @@ use TYPO3\CMS\Core\Locking\LockFactory;
 use TYPO3\CMS\Core\RateLimiter\Storage\CachingFrameworkStorage;
 use TYPO3\CMS\Core\Http\Response;
 use TYPO3\CMS\Core\Http\Stream;
-use TYPO3\CMS\Core\Log\LogManager;
 use TYPO3\CMS\Core\Utility\GeneralUtility;
 
 /**
@@ -24,6 +23,7 @@ use TYPO3\CMS\Core\Utility\GeneralUtility;
 class OAuthRegisterEndpoint
 {
     use CorsHeadersTrait;
+    use ServerErrorLoggingTrait;
     use RequestBodyLimitTrait;
 
     /**
@@ -146,8 +146,7 @@ class OAuthRegisterEndpoint
             // The endpoint is reachable without authentication, and exception
             // messages carry internals (file paths, SQL, table names). They
             // belong in the log, the caller gets a generic answer.
-            GeneralUtility::makeInstance(LogManager::class)->getLogger(__CLASS__)
-                ->error('OAuth client registration failed: ' . $e->getMessage(), ['exception' => $e]);
+            $this->logServerError('OAuth client registration failed', $e);
             return $this->createErrorResponse($request, 'server_error', 'The registration request could not be processed.', 500);
         }
     }

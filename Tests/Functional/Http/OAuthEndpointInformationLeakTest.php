@@ -15,6 +15,9 @@ use TYPO3\CMS\Core\Database\Schema\SchemaMigrator;
 use TYPO3\CMS\Core\Database\Schema\SqlReader;
 use TYPO3\CMS\Core\Http\ServerRequest;
 use TYPO3\CMS\Core\Http\Stream;
+use TYPO3\CMS\Core\Log\LogLevel;
+use TYPO3\CMS\Core\Log\LogManager;
+use TYPO3\CMS\Core\Log\Writer\FileWriter;
 use TYPO3\CMS\Core\Utility\GeneralUtility;
 
 /**
@@ -26,8 +29,17 @@ class OAuthEndpointInformationLeakTest extends AbstractFunctionalTest
 {
     private bool $tableDropped = false;
 
+    private ?array $previousLogConfiguration = null;
+
+    private string|false $previousErrorLog = false;
+
     protected function tearDown(): void
     {
+        if ($this->previousLogConfiguration !== null) {
+            $GLOBALS['TYPO3_CONF_VARS']['LOG'] = $this->previousLogConfiguration;
+            GeneralUtility::makeInstance(LogManager::class)->reset();
+            ini_set('error_log', (string)$this->previousErrorLog);
+        }
         // The testing framework restores the schema between tests only on
         // SQLite; on MySQL, MariaDB and PostgreSQL it merely truncates the
         // tables, so a dropped table has to be created again here.
@@ -62,6 +74,21 @@ class OAuthEndpointInformationLeakTest extends AbstractFunctionalTest
         $request = (new ServerRequest('https://example.com/mcp_oauth/register', 'POST'))->withBody($stream);
 
         return (new OAuthRegisterEndpoint())($request);
+    }
+
+    /**
+     * Point the endpoints' error log at a file that cannot be created, as on an
+     * installation with an unwritable var/log: TYPO3's FileWriter then throws.
+     */
+    private function makeErrorLogUnwritable(): void
+    {
+        $this->previousLogConfiguration = $GLOBALS['TYPO3_CONF_VARS']['LOG'] ?? [];
+        $GLOBALS['TYPO3_CONF_VARS']['LOG']['Hn']['McpServer']['Http']['writerConfiguration'] = [
+            LogLevel::ERROR => [FileWriter::class => ['logFile' => '/proc/mcp-server-test/oauth.log']],
+        ];
+        GeneralUtility::makeInstance(LogManager::class)->reset();
+        // The endpoints fall back to error_log(); keep that out of the test output.
+        $this->previousErrorLog = ini_set('error_log', '/dev/null');
     }
 
     private function dropTable(string $table): void
@@ -108,6 +135,22 @@ class OAuthEndpointInformationLeakTest extends AbstractFunctionalTest
         $this->assertDescribesNoInternals($response);
     }
 
+    public function testTokenEndpointAnswersGenericallyWhenTheFailureCannotBeLogged(): void
+    {
+        $this->makeErrorLogUnwritable();
+        $this->dropTable('tx_mcpserver_oauth_codes');
+
+        $response = $this->requestToken([
+            'grant_type' => 'authorization_code',
+            'code' => 'anything',
+            'client_id' => OAuthService::WELL_KNOWN_CLIENT_ID,
+        ]);
+
+        self::assertSame(500, $response->getStatusCode());
+        self::assertSame('server_error', json_decode((string)$response->getBody(), true)['error']);
+        $this->assertDescribesNoInternals($response);
+    }
+
     public function testTokenResponseMustNotBeCached(): void
     {
         $service = GeneralUtility::makeInstance(OAuthService::class);
@@ -132,6 +175,18 @@ class OAuthEndpointInformationLeakTest extends AbstractFunctionalTest
         $response = $this->register(['client_name' => 'Leak', 'redirect_uris' => ['https://client.example/cb']]);
 
         self::assertSame(500, $response->getStatusCode());
+        $this->assertDescribesNoInternals($response);
+    }
+
+    public function testRegistrationAnswersGenericallyWhenTheFailureCannotBeLogged(): void
+    {
+        $this->makeErrorLogUnwritable();
+        $this->dropTable('tx_mcpserver_oauth_clients');
+
+        $response = $this->register(['client_name' => 'Leak', 'redirect_uris' => ['https://client.example/cb']]);
+
+        self::assertSame(500, $response->getStatusCode());
+        self::assertSame('server_error', json_decode((string)$response->getBody(), true)['error']);
         $this->assertDescribesNoInternals($response);
     }
 
