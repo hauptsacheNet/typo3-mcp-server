@@ -39,9 +39,12 @@ class SelectItemResolver
      *                      For updates: merge existing DB record with submitted data.
      *                      For creates: submitted data with pid.
      *                      For schema display: empty array (pid defaults to 0).
+     * @param int|null $existingUid Uid of the stored record the values belong to: the form
+     *                      is then compiled as when editing that record (command "edit"), so
+     *                      an itemsProcFunc sees its uid. Null compiles a new record.
      * @return array|null Array with 'values' and 'labels' keys, or null on failure
      */
-    public function resolveSelectItems(string $table, string $field, array $record = []): ?array
+    public function resolveSelectItems(string $table, string $field, array $record = [], ?int $existingUid = null): ?array
     {
         if (empty($table) || empty($field)) {
             return null;
@@ -53,7 +56,7 @@ class SelectItemResolver
         }
 
         try {
-            $formData = $this->compileFormData($table, $record);
+            $formData = $this->compileFormData($table, $record, $existingUid);
         } catch (\Throwable $e) {
             // FormDataCompiler can fail for various reasons (missing DB records, etc.)
             // Return null to signal callers to use their fallback logic
@@ -92,18 +95,22 @@ class SelectItemResolver
      *
      * @param string $table Table name
      * @param array $record Record context for databaseRow and pid resolution
+     * @param int|null $existingUid Stored record to compile an "edit" form for, see resolveSelectItems()
      * @return array The compiled form data
      */
-    private function compileFormData(string $table, array $record): array
+    private function compileFormData(string $table, array $record, ?int $existingUid = null): array
     {
         $pid = (int)($record['pid'] ?? 0);
         $rowValues = $this->extractRowValues($table, $record);
+        if ($existingUid !== null && $existingUid <= 0) {
+            throw new \InvalidArgumentException('An existing record needs a uid', 1764460800);
+        }
 
         // The cache must key on the full record context, not just table:pid:
         // itemsProcFunc results can differ for two records on the same page
         // (e.g. depending on tx_container_parent or CType), so a table:pid key
         // would hand back a stale item list for a different record.
-        $cacheKey = $table . ':' . $pid . ':' . md5(serialize($rowValues));
+        $cacheKey = $table . ':' . $pid . ':' . ($existingUid ?? 'new') . ':' . md5(serialize($rowValues));
 
         if (isset($this->cache[$cacheKey])) {
             return $this->cache[$cacheKey];
@@ -124,6 +131,14 @@ class SelectItemResolver
             // makes this a plain blank "new" record exactly as before.
             'defaultValues' => $rowValues === [] ? [] : [$table => $rowValues],
         ];
+        if ($existingUid !== null) {
+            // Edit the stored record with the given values: DatabaseEditRow keeps a
+            // databaseRow that is already set instead of loading it again.
+            $input['vanillaUid'] = $existingUid;
+            $input['command'] = 'edit';
+            $input['databaseRow'] = ['uid' => $existingUid, 'pid' => $pid] + $rowValues;
+            unset($input['defaultValues']);
+        }
 
         // Because we seed the record's own field values (above), FormEngine would
         // otherwise echo any seeded select value back as a "[ invalid value ]"

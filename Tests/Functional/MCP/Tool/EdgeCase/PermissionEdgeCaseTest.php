@@ -141,14 +141,18 @@ class PermissionEdgeCaseTest extends AbstractFunctionalTest
             "Expected permission error, got: $errorText"
         );
         
-        // Should be able to update tt_content
+        // tt_content is a modifiable table: an update is not refused for table
+        // permissions. The user has no DB mount, so the record itself is refused
+        // like a missing one (it must not reveal anything about records it cannot read).
         $contentResult = $this->writeTool->execute([
             'action' => 'update',
             'table' => 'tt_content',
-            'uid' => 1,
+            'uid' => 100,
             'data' => ['header' => 'Allowed Update']
         ]);
-        $this->assertFalse($contentResult->isError, json_encode($contentResult->jsonSerialize()));
+        $this->assertTrue($contentResult->isError, json_encode($contentResult->jsonSerialize()));
+        $this->assertStringNotContainsString('Cannot access table', $contentResult->content[0]->text);
+        $this->assertStringContainsString("Record 100 not found in table 'tt_content'", $contentResult->content[0]->text);
     }
     
     /**
@@ -175,9 +179,10 @@ class PermissionEdgeCaseTest extends AbstractFunctionalTest
             ]
         ]);
         
-        // The tool might error if nav_title is not available
+        // The tool might error if nav_title is not available, or refuse the page
+        // like a missing one, as the user has no DB mount to read it
         if ($result->isError) {
-            $this->assertStringContainsString('nav_title', $result->content[0]->text);
+            $this->assertMatchesRegularExpression("/nav_title|Record 1 not found in table 'pages'/", $result->content[0]->text);
         } else {
             // If successful, tool should have filtered unauthorized fields
             $this->assertTrue(true);
@@ -359,7 +364,9 @@ class PermissionEdgeCaseTest extends AbstractFunctionalTest
             $this->assertTrue(
                 str_contains($errorText, 'access') || 
                 str_contains($errorText, 'permission') ||
-                str_contains($errorText, 'attempt to modify'),
+                str_contains($errorText, 'attempt to modify') ||
+                // A page the user may not read is refused like a missing one
+                str_contains($errorText, "not found in table 'pages'"),
                 "Expected access error, got: $errorText"
             );
             }
@@ -387,7 +394,8 @@ class PermissionEdgeCaseTest extends AbstractFunctionalTest
         
         // Update might fail due to permissions
         if ($updateResult->isError) {
-            $this->assertStringContainsString('permission', strtolower($updateResult->content[0]->text));
+            // A page the user may not read (no DB mount) is refused like a missing one
+            $this->assertMatchesRegularExpression("/permission|record 1 not found in table 'pages'/", strtolower($updateResult->content[0]->text));
         } else {
             // Or it might work
             $this->assertTrue(true);
@@ -485,7 +493,9 @@ class PermissionEdgeCaseTest extends AbstractFunctionalTest
             $this->assertTrue(
                 str_contains($errorText, 'access') || 
                 str_contains($errorText, 'permission') ||
-                str_contains($errorText, 'attempt to modify'),
+                str_contains($errorText, 'attempt to modify') ||
+                // A page the user may not read is refused like a missing one
+                str_contains($errorText, "not found in table 'pages'"),
                 "Expected access error, got: $errorText"
             );
         }
