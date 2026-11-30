@@ -124,7 +124,7 @@ class DateTimeFieldService
         $dateTime = $this->createFromStorage($value, $settings);
         if ($dateTime === null) {
             // Leave values we cannot interpret untouched rather than hiding them
-            return ($value === null || $value === '' || $this->isEmptyStorageValue($value, $settings)) ? null : $value;
+            return $this->isEmptyValue($value, $settings) ? null : $value;
         }
 
         return match ($settings['format']) {
@@ -217,11 +217,23 @@ class DateTimeFieldService
     }
 
     /**
+     * Whether a stored value means "no date" the way TYPO3 reads it: null or '', 0 in
+     * a non-nullable int column (in a nullable one 0 is a value, e.g. midnight for a
+     * time field), and the legacy zero dates of native columns.
+     *
+     * @param array{format: string, dbType: ?string, nullable: bool} $settings
+     */
+    public function isEmptyValue(mixed $value, array $settings): bool
+    {
+        return $value === null || $value === '' || $this->isEmptyStorageValue($value, $settings);
+    }
+
+    /**
      * @param array{format: string, dbType: ?string, nullable: bool} $settings
      */
     private function createFromStorage(mixed $value, array $settings): ?\DateTimeImmutable
     {
-        if ($value === null || $value === '' || $this->isEmptyStorageValue($value, $settings)) {
+        if ($this->isEmptyValue($value, $settings)) {
             return null;
         }
 

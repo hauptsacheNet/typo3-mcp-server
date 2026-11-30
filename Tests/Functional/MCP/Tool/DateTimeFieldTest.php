@@ -205,6 +205,71 @@ class DateTimeFieldTest extends FunctionalTestCase
         $this->assertNull($this->read(self::TABLE, $uid)['event_time']);
     }
 
+    /**
+     * In a nullable time field NULL is "no time" and 0 is midnight, so "00:00" fills
+     * a required one and reads back as "00:00".
+     */
+    public function testMidnightFillsARequiredNullableTimeField(): void
+    {
+        $uid = $this->write('tx_testdatetime_opening', [
+            'title' => 'Night shift',
+            'opens_at' => '00:00',
+            'closes_at' => '06:00',
+        ]);
+
+        $this->assertSame(0, (int)BackendUtility::getRecordWSOL('tx_testdatetime_opening', $uid)['opens_at']);
+        $this->assertSame('00:00', $this->read('tx_testdatetime_opening', $uid)['opens_at']);
+    }
+
+    public function testUpdateToMidnightKeepsARequiredNullableTimeField(): void
+    {
+        $uid = $this->write('tx_testdatetime_opening', [
+            'title' => 'Shift',
+            'opens_at' => '08:00',
+            'closes_at' => '18:00',
+        ]);
+
+        $result = (new WriteTableTool())->execute([
+            'action' => 'update',
+            'table' => 'tx_testdatetime_opening',
+            'uid' => $uid,
+            'data' => ['opens_at' => '00:00'],
+        ]);
+        $this->assertFalse($result->isError, json_encode($result->jsonSerialize()));
+
+        $this->assertSame('00:00', $this->read('tx_testdatetime_opening', $uid)['opens_at']);
+    }
+
+    /**
+     * Without a value the backend form initializes a non-nullable time field with 0,
+     * which is "no time" there, so it does not fill the required field.
+     */
+    public function testOmittedRequiredNonNullableTimeFieldIsRejected(): void
+    {
+        $result = (new WriteTableTool())->execute([
+            'action' => 'create',
+            'table' => 'tx_testdatetime_opening',
+            'pid' => 1,
+            'data' => ['title' => 'Day shift', 'opens_at' => '08:00'],
+        ]);
+
+        $this->assertTrue($result->isError, json_encode($result->jsonSerialize()));
+        $this->assertStringContainsString('closes_at', $result->content[0]->text);
+    }
+
+    public function testMidnightIsEmptyForARequiredNonNullableTimeField(): void
+    {
+        $result = (new WriteTableTool())->execute([
+            'action' => 'create',
+            'table' => 'tx_testdatetime_opening',
+            'pid' => 1,
+            'data' => ['title' => 'Day shift', 'opens_at' => '08:00', 'closes_at' => '00:00'],
+        ]);
+
+        $this->assertTrue($result->isError, json_encode($result->jsonSerialize()));
+        $this->assertStringContainsString('closes_at', $result->content[0]->text);
+    }
+
     public static function nativeDatetimeProvider(): array
     {
         return [

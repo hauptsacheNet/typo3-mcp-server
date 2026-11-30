@@ -2070,6 +2070,14 @@ class WriteTableTool extends AbstractRecordTool
             return 0;
         }
 
+        // 0 is "no date" in a non-nullable date/time column, but a value (e.g. midnight
+        // of a time field) in a nullable one, where NULL is "no date"
+        $dateTimeService = GeneralUtility::makeInstance(DateTimeFieldService::class);
+        $dateTimeSettings = $dateTimeService->getSettingsFromConfig($config);
+        if ($dateTimeSettings !== null && is_scalar($value)) {
+            return $dateTimeService->isEmptyValue($value, $dateTimeSettings) ? 0 : 1;
+        }
+
         if ($this->isRelationField($config)) {
             $items = is_array($value) ? $value : GeneralUtility::trimExplode(',', (string)$value, true);
             $zeroIsEmpty = ($config['type'] ?? '') !== 'select' || !empty($config['foreign_table']);
@@ -2161,13 +2169,33 @@ class WriteTableTool extends AbstractRecordTool
         if (in_array($config['type'] ?? '', ['inline', 'file'], true)) {
             return null;
         }
-        $value = $newRecordRow[$fieldName] ?? null;
+        $value = $this->normalizeDateTimeDefault($config, $newRecordRow[$fieldName] ?? null);
         if (is_scalar($value) && $this->countFieldItems($config, $value) > 0) {
             return $value;
         }
-        $default = $config['default'] ?? null;
+        $default = $this->normalizeDateTimeDefault($config, $config['default'] ?? null);
 
         return is_scalar($default) ? $default : null;
+    }
+
+    /**
+     * The row of a new record carries the caller's own values as sent (e.g. "00:00"),
+     * not converted like $data. Convert a date/time value to its stored form, so a
+     * value that is empty when stored (midnight in a non-nullable time field) does not
+     * count as filled, and DataHandler never gets an unconverted string.
+     */
+    protected function normalizeDateTimeDefault(array $config, mixed $value): mixed
+    {
+        $dateTimeService = GeneralUtility::makeInstance(DateTimeFieldService::class);
+        $settings = $dateTimeService->getSettingsFromConfig($config);
+        if ($settings === null || !is_scalar($value)) {
+            return $value;
+        }
+        try {
+            return $dateTimeService->convertForStorage($value, $settings);
+        } catch (\InvalidArgumentException) {
+            return null;
+        }
     }
     
     
