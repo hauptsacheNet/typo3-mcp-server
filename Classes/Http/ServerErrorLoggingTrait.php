@@ -20,15 +20,36 @@ trait ServerErrorLoggingTrait
      * unwritable var/log), and their messages name file paths. Such an
      * exception must not replace the generic answer, so the failure goes to
      * PHP's error log instead.
+     *
+     * The exception object itself is not passed on: its string form carries a
+     * stack trace with call arguments, and those include credentials such as
+     * the authorization code being redeemed. Only the class, message, origin
+     * and an argument-free trace are logged.
      */
     private function logServerError(string $message, \Throwable $exception): void
     {
+        $summary = $message . ': ' . get_class($exception) . ': ' . $exception->getMessage();
         try {
             GeneralUtility::makeInstance(LogManager::class)->getLogger(static::class)
-                ->error($message . ': ' . $exception->getMessage(), ['exception' => $exception]);
+                ->error($summary, [
+                    'file' => $exception->getFile() . ':' . $exception->getLine(),
+                    'trace' => $this->traceWithoutArguments($exception),
+                ]);
         } catch (\Throwable $loggingFailure) {
-            error_log($message . ': ' . $exception->getMessage()
-                . ' (logging failed: ' . $loggingFailure->getMessage() . ')');
+            error_log($summary . ' (logging failed: ' . $loggingFailure->getMessage() . ')');
         }
+    }
+
+    /**
+     * @return list<string> One "file:line class::function()" entry per frame
+     */
+    private function traceWithoutArguments(\Throwable $exception): array
+    {
+        $frames = [];
+        foreach ($exception->getTrace() as $frame) {
+            $frames[] = ($frame['file'] ?? '[internal]') . ':' . ($frame['line'] ?? 0) . ' '
+                . ($frame['class'] ?? '') . ($frame['type'] ?? '') . ($frame['function'] ?? '') . '()';
+        }
+        return $frames;
     }
 }

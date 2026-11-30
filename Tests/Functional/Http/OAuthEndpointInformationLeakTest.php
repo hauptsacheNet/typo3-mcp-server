@@ -151,6 +151,39 @@ class OAuthEndpointInformationLeakTest extends AbstractFunctionalTest
         $this->assertDescribesNoInternals($response);
     }
 
+    public function testTokenFailureLogKeepsTheAuthorizationCodeOut(): void
+    {
+        // Make PHP put full call arguments into stack traces, as an installation
+        // without the production php.ini would.
+        $previousIgnoreArgs = ini_set('zend.exception_ignore_args', '0');
+        $previousMaxLength = ini_set('zend.exception_string_param_max_len', '1000000');
+        $logFile = $this->instancePath . '/typo3temp/var/log/oauth-failure-test.log';
+        $this->previousLogConfiguration = $GLOBALS['TYPO3_CONF_VARS']['LOG'] ?? [];
+        $this->previousErrorLog = ini_set('error_log', '/dev/null');
+        $GLOBALS['TYPO3_CONF_VARS']['LOG']['Hn']['McpServer']['Http']['writerConfiguration'] = [
+            LogLevel::ERROR => [FileWriter::class => ['logFile' => $logFile]],
+        ];
+        GeneralUtility::makeInstance(LogManager::class)->reset();
+        $this->dropTable('tx_mcpserver_oauth_codes');
+
+        try {
+            $response = $this->requestToken([
+                'grant_type' => 'authorization_code',
+                'code' => 'secret-authorization-code-value',
+                'client_id' => OAuthService::WELL_KNOWN_CLIENT_ID,
+            ]);
+        } finally {
+            ini_set('zend.exception_ignore_args', (string)$previousIgnoreArgs);
+            ini_set('zend.exception_string_param_max_len', (string)$previousMaxLength);
+        }
+
+        self::assertSame(500, $response->getStatusCode());
+        self::assertFileExists($logFile);
+        $log = (string)file_get_contents($logFile);
+        self::assertStringContainsString('OAuth token request failed', $log);
+        self::assertStringNotContainsString('secret-authorization', $log);
+    }
+
     public function testTokenResponseMustNotBeCached(): void
     {
         $service = GeneralUtility::makeInstance(OAuthService::class);
