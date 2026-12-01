@@ -21,7 +21,7 @@
                         <div class="alert alert-danger mb-3">
                             <h6><strong>Invalid token lifetime setting</strong></h6>
                             <p class="mb-0">
-                                These extension settings hold a value that is not a whole number, so their default is used instead:
+                                These extension settings hold a value that is not a number of hours (decimals allowed, e.g. 0.5), so their default is used instead:
                                 <f:for each="{invalidLifetimeSettings}" as="setting" iteration="i"><code>{setting}</code><f:if condition="{i.isLast}"><f:else>, </f:else></f:if></f:for>.
                                 Correct them under <strong>Settings → Extension Configuration → mcp_server</strong>.
                             </p>

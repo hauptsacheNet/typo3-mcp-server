@@ -309,19 +309,61 @@ class OAuthConnectorFlowTest extends FunctionalTestCase
 
     public function testLifetimesFollowTheExtensionConfiguration(): void
     {
-        $GLOBALS['TYPO3_CONF_VARS']['EXTENSIONS']['mcp_server']['oauthAccessTokenMinutes'] = '5';
-        $GLOBALS['TYPO3_CONF_VARS']['EXTENSIONS']['mcp_server']['oauthTokenHoursWithoutRefresh'] = '8h';
+        $GLOBALS['TYPO3_CONF_VARS']['EXTENSIONS']['mcp_server']['oauthAccessTokenHours'] = '0.25';
+        $GLOBALS['TYPO3_CONF_VARS']['EXTENSIONS']['mcp_server']['oauthAccessTokenHoursWithoutRefresh'] = '8h';
 
         $withRefresh = $this->obtainToken($this->registerClient([self::HOSTED_CALLBACK]));
         $withoutRefresh = $this->obtainToken($this->registerClient([self::HOSTED_CALLBACK], ['authorization_code']));
 
-        $this->assertSame(300, $withRefresh['expires_in']);
+        $this->assertSame(900, $withRefresh['expires_in'], 'Lifetimes are hours with decimals');
         $this->assertSame(12 * 3600, $withoutRefresh['expires_in'], 'An invalid value falls back to the default');
         $this->assertSame(
-            ['oauthTokenHoursWithoutRefresh'],
+            ['oauthAccessTokenHoursWithoutRefresh'],
             GeneralUtility::makeInstance(\Hn\McpServer\Service\OAuthService::class)->getInvalidLifetimeSettings(),
             'The invalid value is reported for the backend module'
         );
+    }
+
+    /**
+     * @return array<string, array{string, int|null}>
+     */
+    public static function hoursSettingProvider(): array
+    {
+        return [
+            'whole hours' => ['2', 7200],
+            'decimal point' => ['0.5', 1800],
+            'decimal comma' => ['0,5', 1800],
+            'surrounding spaces' => [' 3 ', 10800],
+            'tiny value does not become unlimited' => ['0.0000001', 1],
+            'zero' => ['0', null],
+            'negative' => ['-1', null],
+            'unit suffix' => ['30m', null],
+            'exponent' => ['1e3', null],
+            'too large for the expiry column' => ['1000000', null],
+        ];
+    }
+
+    /**
+     * Every lifetime setting is a number of hours that may have decimals; a
+     * value that is none falls back to the default and is reported.
+     */
+    #[\PHPUnit\Framework\Attributes\DataProvider('hoursSettingProvider')]
+    public function testLifetimeSettingsAreHoursWithDecimals(string $value, ?int $expectedSeconds): void
+    {
+        $GLOBALS['TYPO3_CONF_VARS']['EXTENSIONS']['mcp_server']['manualTokenHours'] = $value;
+        $service = GeneralUtility::makeInstance(\Hn\McpServer\Service\OAuthService::class);
+
+        $this->assertSame($expectedSeconds ?? 720 * 3600, $service->getManualTokenLifetime());
+        $this->assertSame($expectedSeconds === null ? ['manualTokenHours'] : [], $service->getInvalidLifetimeSettings());
+    }
+
+    public function testZeroMaximumSessionLengthMeansNoLimit(): void
+    {
+        $GLOBALS['TYPO3_CONF_VARS']['EXTENSIONS']['mcp_server']['oauthMaxSessionHours'] = '0';
+        $service = GeneralUtility::makeInstance(\Hn\McpServer\Service\OAuthService::class);
+
+        $this->assertSame(0, $service->getMaxSessionLifetime());
+        $this->assertSame([], $service->getInvalidLifetimeSettings());
     }
 
     public function testRefreshTokenIsBoundToItsClient(): void
@@ -405,7 +447,7 @@ class OAuthConnectorFlowTest extends FunctionalTestCase
         // Rotated two days ago, then the lifetime is lowered to one day
         $this->getConnectionPool()->getConnectionForTable('tx_mcpserver_refresh_token_history')
             ->update('tx_mcpserver_refresh_token_history', ['replaced' => time() - 2 * 86400], ['grant_uid' => $this->grantUid()]);
-        $GLOBALS['TYPO3_CONF_VARS']['EXTENSIONS']['mcp_server']['oauthRefreshTokenDays'] = '1';
+        $GLOBALS['TYPO3_CONF_VARS']['EXTENSIONS']['mcp_server']['oauthRefreshTokenHours'] = '24';
         GeneralUtility::makeInstance(\Hn\McpServer\Service\OAuthService::class)->cleanupExpired();
 
         $this->assertSame('invalid_grant', $this->decodeJson($refresh($token['refresh_token']), 400)['error']);
@@ -442,7 +484,7 @@ class OAuthConnectorFlowTest extends FunctionalTestCase
     public function testRefreshIsRefusedAfterTheMaximumSessionLength(): void
     {
         $GLOBALS['TYPO3_CONF_VARS']['EXTENSIONS']['mcp_server']['oauthMaxSessionHours'] = '1';
-        $GLOBALS['TYPO3_CONF_VARS']['EXTENSIONS']['mcp_server']['oauthAccessTokenMinutes'] = '90';
+        $GLOBALS['TYPO3_CONF_VARS']['EXTENSIONS']['mcp_server']['oauthAccessTokenHours'] = '1,5';
         $client = $this->registerClient([self::HOSTED_CALLBACK]);
         $token = $this->obtainToken($client);
         $this->assertSame(3600, $token['expires_in'], 'No token outlives the session');
