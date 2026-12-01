@@ -2364,8 +2364,8 @@ class WriteTableTool extends AbstractRecordTool
     /**
      * The pid new inline children of a record are stored on, as the backend form
      * does it (TcaInline::addInlineFirstPid()): children of a page live on that
-     * page itself, children of any other record share the record's pid. A page
-     * translation hands its children to the default-language page. Children
+     * page itself, children of any other record share the record's pid. If that
+     * page is a translation, the default-language page is used instead. Children
      * always reference the live page uid, never a workspace version.
      *
      * The record's pid is read with its workspace overlay: a record moved in the

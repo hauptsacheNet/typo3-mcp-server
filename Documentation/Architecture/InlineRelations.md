@@ -61,8 +61,8 @@ The value is the complete list of children; the array order is the display order
   write so the client gets their uids back.
 - New children get the pid the backend form would give them (`TcaInline::addInlineFirstPid()`,
   see `WriteTableTool::resolveInlineChildPid()`): children of a page are stored on that page
-  itself (its live uid), children of a page translation on the default-language page, children
-  of any other record on the record's pid. Nested children inherit the same pid. Page TSconfig
+  itself (its live uid), children of any other record on the record's pid. If that page is a
+  translation, the default-language page is used instead. Nested children inherit the same pid. Page TSconfig
   and permissions of a child are resolved from this pid, and so is the required-field check
   of a page's children (`resolveInlineChildValidationPid()`): `TCAdefaults` and `TCEFORM` of
   the page itself apply, not those of its parent page.
