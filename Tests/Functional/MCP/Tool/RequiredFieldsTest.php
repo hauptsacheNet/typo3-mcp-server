@@ -591,6 +591,56 @@ class RequiredFieldsTest extends AbstractFunctionalTest
     }
 
     /**
+     * New children of a page are stored on the page itself, so the default the backend
+     * form fills in for them comes from that page's TSconfig, not from its parent's.
+     * Page 4 lies below page 2.
+     */
+    public function testDefaultOfThePageItselfFillsARequiredFieldOfItsEmbeddedChild(): void
+    {
+        $this->setPageTsconfig(4, "TCAdefaults.tx_testrequiredfields_slide.author = Team author\n");
+
+        $result = $this->addSlideToPage(4);
+
+        $this->assertFalse($result->isError, json_encode($result->jsonSerialize()));
+        $this->assertSame(['Team author'], $this->getSlideAuthors(4));
+    }
+
+    /**
+     * The parent page's default does not reach a child of page 4 when page 4 clears
+     * it: the backend form leaves the required field empty and refuses to save.
+     */
+    public function testDefaultOfTheParentPageIsNotUsedForAChildOfAPageThatClearsIt(): void
+    {
+        $this->setPageTsconfig(2, "TCAdefaults.tx_testrequiredfields_slide.author = About author\n");
+        $this->setPageTsconfig(4, "TCAdefaults.tx_testrequiredfields_slide.author =\n");
+
+        $result = $this->addSlideToPage(4);
+
+        $this->assertTrue($result->isError, json_encode($result->jsonSerialize()));
+        $this->assertStringContainsString("table 'tx_testrequiredfields_slide': author", $result->content[0]->text);
+        $this->assertSame([], $this->getSlideAuthors(4));
+    }
+
+    private function addSlideToPage(int $pageUid): \Mcp\Types\CallToolResult
+    {
+        return $this->write([
+            'action' => 'update',
+            'table' => 'pages',
+            'uid' => $pageUid,
+            'data' => [
+                'tx_testrequiredfields_slides' => [
+                    ['bodytext' => '<p>Quote</p>'],
+                ],
+            ],
+        ]);
+    }
+
+    private function setPageTsconfig(int $pageUid, string $tsconfig): void
+    {
+        $this->getConnectionForTable('pages')->update('pages', ['TSconfig' => $tsconfig], ['uid' => $pageUid]);
+    }
+
+    /**
      * @return array{0: int, 1: list<int>} parent live uid, slide live uids
      */
     private function createSlider(): array

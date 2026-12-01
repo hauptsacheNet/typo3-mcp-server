@@ -517,7 +517,8 @@ class WriteTableTool extends AbstractRecordTool
         $embeddedRelations = [];
         if (!empty($inlineRelations)) {
             $childDataMap = [];
-            $embeddedRelations = $this->processInlineRelations($childDataMap, $table, $parentUid, $pid, $inlineRelations);
+            $childPid = $this->resolveInlineChildPid($table, $parentUid);
+            $embeddedRelations = $this->processInlineRelations($childDataMap, $table, $parentUid, $childPid, $inlineRelations);
 
             if (!empty($childDataMap)) {
                 // Create a new DataHandler instance for child records
@@ -644,12 +645,10 @@ class WriteTableTool extends AbstractRecordTool
         // Now process inline relations with the resolved parent UID
         $embeddedRelations = [];
         if (!empty($inlineRelations)) {
-            // Get record's pid for creating new inline records
-            $record = BackendUtility::getRecord($table, $workspaceUid, 'pid');
-            $pid = $record['pid'] ?? 0;
-            
+            $childPid = $this->resolveInlineChildPid($table, $workspaceUid);
+
             $childDataMap = [];
-            $embeddedRelations = $this->processInlineRelations($childDataMap, $table, $workspaceUid, $pid, $inlineRelations, $uid);
+            $embeddedRelations = $this->processInlineRelations($childDataMap, $table, $workspaceUid, $childPid, $inlineRelations, $uid);
 
             // A new DataHandler instance is needed even when $childDataMap ends up empty
             // (a pure reorder of already-existing children has nothing to patch), since
@@ -1509,7 +1508,7 @@ class WriteTableTool extends AbstractRecordTool
                     $validationError = $this->validateEmbeddedChildren(
                         $foreignTable,
                         $data[$fieldName],
-                        $effectivePid,
+                        $this->resolveInlineChildValidationPid($table, $action, $uid, $effectivePid),
                         $this->getInlineOwnershipFields($fieldConfig['config'], $table)
                     );
                     if ($validationError !== null) {
@@ -2341,6 +2340,59 @@ class WriteTableTool extends AbstractRecordTool
             }
         }
         return $parents;
+    }
+
+    /**
+     * The page whose TSconfig the required-field check of embedded children has to
+     * use: the one the children are stored on (resolveInlineChildPid()), because
+     * TCAdefaults and TCEFORM of that page are what the backend form applies to them.
+     *
+     * Only an existing page stores its children somewhere else than its own pid. A
+     * page being created has no uid and no stored TSconfig yet; the backend form
+     * resolves the configuration of a new page at its parent page as well. Any other record shares its pid
+     * with its children, and $effectivePid already is the pid after a move.
+     */
+    protected function resolveInlineChildValidationPid(string $table, string $action, ?int $uid, int $effectivePid): int
+    {
+        if ($table !== 'pages' || $action === 'create' || $uid === null) {
+            return $effectivePid;
+        }
+
+        return $this->resolveInlineChildPid($table, $uid);
+    }
+
+    /**
+     * The pid new inline children of a record are stored on, as the backend form
+     * does it (TcaInline::addInlineFirstPid()): children of a page live on that
+     * page itself, children of any other record share the record's pid. A page
+     * translation hands its children to the default-language page. Children
+     * always reference the live page uid, never a workspace version.
+     *
+     * The record's pid is read with its workspace overlay: a record moved in the
+     * workspace has its new page in the move pointer, while the live row still
+     * names the page it was moved away from. Children stored there would vanish
+     * with that page.
+     */
+    protected function resolveInlineChildPid(string $parentTable, int $parentUid): int
+    {
+        if ($parentTable === 'pages') {
+            $childPid = (int)(BackendUtility::getLiveVersionIdOfRecord('pages', $parentUid) ?? $parentUid);
+        } else {
+            $parentRecord = BackendUtility::getRecordWSOL($parentTable, $parentUid, 'pid');
+            if (!is_array($parentRecord)) {
+                throw new \RuntimeException(sprintf('Inline parent %s:%d not found', $parentTable, $parentUid), 1795100001);
+            }
+            $childPid = (int)$parentRecord['pid'];
+        }
+
+        $transOrigPointerField = (string)($GLOBALS['TCA']['pages']['ctrl']['transOrigPointerField'] ?? '');
+        if ($transOrigPointerField === '') {
+            return $childPid;
+        }
+        $page = BackendUtility::getRecord('pages', $childPid, $transOrigPointerField);
+        $defaultLanguagePageUid = (int)($page[$transOrigPointerField] ?? 0);
+
+        return $defaultLanguagePageUid > 0 ? $defaultLanguagePageUid : $childPid;
     }
 
     /**

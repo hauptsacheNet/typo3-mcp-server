@@ -59,6 +59,17 @@ The value is the complete list of children; the array order is the display order
 - Children can have embedded children themselves (a file inside a collection item).
   Nested relations to independent tables are rejected: those records need their own
   write so the client gets their uids back.
+- New children get the pid the backend form would give them (`TcaInline::addInlineFirstPid()`,
+  see `WriteTableTool::resolveInlineChildPid()`): children of a page are stored on that page
+  itself (its live uid), children of a page translation on the default-language page, children
+  of any other record on the record's pid. Nested children inherit the same pid. Page TSconfig
+  and permissions of a child are resolved from this pid, and so is the required-field check
+  of a page's children (`resolveInlineChildValidationPid()`): `TCAdefaults` and `TCEFORM` of
+  the page itself apply, not those of its parent page.
+- The record's pid is read with its workspace overlay. A record moved in the workspace keeps
+  its old page in the live row; the move pointer holds the new one. Children stored on the old
+  page would be deleted with it, and publishing fails once that page is gone ("not assigned to
+  a valid page").
 - Required fields of each child are checked like those of a record of its own
   (`validateEmbeddedChildren()`): a new child like a create, an existing
   one like an update of the fields it sends. DataHandler would drop an empty required
