@@ -37,10 +37,10 @@ class OAuthService
      * support get a token for a working day. Tokens created by hand (backend
      * module, CLI) are for tools that cannot do OAuth at all and live longer.
      */
-    private const DEFAULT_ACCESS_TOKEN_MINUTES = 60;
-    private const DEFAULT_TOKEN_HOURS_WITHOUT_REFRESH = 12;
-    private const DEFAULT_REFRESH_TOKEN_DAYS = 30;
-    private const DEFAULT_MANUAL_TOKEN_DAYS = 30;
+    private const DEFAULT_ACCESS_TOKEN_HOURS = 1;
+    private const DEFAULT_ACCESS_TOKEN_HOURS_WITHOUT_REFRESH = 12;
+    private const DEFAULT_REFRESH_TOKEN_HOURS = 720;
+    private const DEFAULT_MANUAL_TOKEN_HOURS = 720;
 
     /**
      * A refresh token that was just replaced is answered with invalid_grant
@@ -53,14 +53,15 @@ class OAuthService
     private const REFRESH_HISTORY_TABLE = 'tx_mcpserver_refresh_token_history';
 
     /**
-     * The lifetime settings, with whether 0 is a valid value ("no limit").
+     * The lifetime settings, all in hours, with whether 0 is a valid value
+     * ("no limit").
      */
     private const LIFETIME_SETTINGS = [
-        'oauthAccessTokenMinutes' => false,
-        'oauthTokenHoursWithoutRefresh' => false,
-        'oauthRefreshTokenDays' => false,
+        'oauthAccessTokenHours' => false,
+        'oauthAccessTokenHoursWithoutRefresh' => false,
+        'oauthRefreshTokenHours' => false,
         'oauthMaxSessionHours' => true,
-        'manualTokenDays' => false,
+        'manualTokenHours' => false,
     ];
 
     /**
@@ -1296,38 +1297,38 @@ class OAuthService
 
     /**
      * Access token lifetime in seconds for clients with a refresh token.
-     * Extension setting "oauthAccessTokenMinutes".
+     * Extension setting "oauthAccessTokenHours".
      */
     public function getAccessTokenLifetime(): int
     {
-        return $this->getLifetimeSetting('oauthAccessTokenMinutes', self::DEFAULT_ACCESS_TOKEN_MINUTES, 60);
+        return $this->getLifetimeSetting('oauthAccessTokenHours', self::DEFAULT_ACCESS_TOKEN_HOURS);
     }
 
     /**
      * Access token lifetime in seconds for clients that did not register the
-     * refresh_token grant. Extension setting "oauthTokenHoursWithoutRefresh".
+     * refresh_token grant. Extension setting "oauthAccessTokenHoursWithoutRefresh".
      */
     public function getTokenLifetimeWithoutRefresh(): int
     {
-        return $this->getLifetimeSetting('oauthTokenHoursWithoutRefresh', self::DEFAULT_TOKEN_HOURS_WITHOUT_REFRESH, 3600);
+        return $this->getLifetimeSetting('oauthAccessTokenHoursWithoutRefresh', self::DEFAULT_ACCESS_TOKEN_HOURS_WITHOUT_REFRESH);
     }
 
     /**
      * How long a refresh token stays valid without being used; each refresh
-     * starts it anew. Extension setting "oauthRefreshTokenDays".
+     * starts it anew. Extension setting "oauthRefreshTokenHours".
      */
     public function getRefreshTokenLifetime(): int
     {
-        return $this->getLifetimeSetting('oauthRefreshTokenDays', self::DEFAULT_REFRESH_TOKEN_DAYS, 86400);
+        return $this->getLifetimeSetting('oauthRefreshTokenHours', self::DEFAULT_REFRESH_TOKEN_HOURS);
     }
 
     /**
      * Lifetime of tokens created in the backend module or with mcp:oauth create.
-     * Extension setting "manualTokenDays".
+     * Extension setting "manualTokenHours".
      */
     public function getManualTokenLifetime(): int
     {
-        return $this->getLifetimeSetting('manualTokenDays', self::DEFAULT_MANUAL_TOKEN_DAYS, 86400);
+        return $this->getLifetimeSetting('manualTokenHours', self::DEFAULT_MANUAL_TOKEN_HOURS);
     }
 
     /**
@@ -1338,12 +1339,12 @@ class OAuthService
      */
     public function getMaxSessionLifetime(): int
     {
-        return $this->getLifetimeSetting('oauthMaxSessionHours', 0, 3600, true);
+        return $this->getLifetimeSetting('oauthMaxSessionHours', 0, true);
     }
 
     /**
-     * Token lifetime settings that hold a value which is not a valid whole
-     * number and therefore fall back to their default. Shown in the backend
+     * Token lifetime settings that hold a value which is not a valid number of
+     * hours and therefore fall back to their default. Shown in the backend
      * module, since a typo here changes how long tokens live.
      *
      * @return list<string> setting names
@@ -1360,29 +1361,36 @@ class OAuthService
     }
 
     /**
-     * A whole number from the extension configuration, in seconds. An empty
-     * value means the default (configuration never saved). Anything else that
-     * is not a valid number also means the default and is logged: the default
-     * may be longer than intended, but a token never becomes unlimited.
+     * A number of hours from the extension configuration, in seconds.
+     * Decimals are allowed with a dot or a comma ("0.5" = 30 minutes). An
+     * empty value means the default (configuration never saved). Anything
+     * else that is not a valid number also means the default and is logged:
+     * the default may be longer than intended, but a token never becomes
+     * unlimited.
      */
-    private function getLifetimeSetting(string $name, int $default, int $unitSeconds, bool $zeroAllowed = false): int
+    private function getLifetimeSetting(string $name, int $defaultHours, bool $zeroAllowed = false): int
     {
         $value = $this->readExtensionSetting($name);
         if ($value === null || $value === '') {
-            return $default * $unitSeconds;
+            return $defaultHours * 3600;
         }
-        if (!$this->isValidLifetimeValue($value, $zeroAllowed)) {
+        $hours = $this->parseHours($value);
+        if ($hours === null || (!$zeroAllowed && $hours == 0)) {
             GeneralUtility::makeInstance(LogManager::class)->getLogger(__CLASS__)->warning(
                 sprintf(
-                    'The extension setting mcp_server.%s has the invalid value "%s"; using the default %d instead.',
+                    'The extension setting mcp_server.%s has the invalid value "%s"; using the default of %d hours instead.',
                     $name,
                     is_scalar($value) ? (string)$value : get_debug_type($value),
-                    $default
+                    $defaultHours
                 )
             );
-            return $default * $unitSeconds;
+            return $defaultHours * 3600;
         }
-        return (int)$value * $unitSeconds;
+        if ($hours == 0) {
+            return 0;
+        }
+        // A tiny positive value must not round to 0, which means "no limit"
+        return max(1, (int)round($hours * 3600));
     }
 
     private function isValidLifetimeValue(mixed $value, bool $zeroAllowed): bool
@@ -1390,7 +1398,29 @@ class OAuthService
         if ($value === null || $value === '') {
             return true;
         }
-        return filter_var($value, FILTER_VALIDATE_INT, ['options' => ['min_range' => $zeroAllowed ? 0 : 1]]) !== false;
+        $hours = $this->parseHours($value);
+        return $hours !== null && ($zeroAllowed || $hours > 0);
+    }
+
+    /**
+     * A non-negative number of hours, or null if the value is none. Accepts a
+     * decimal comma, as editors in many locales type it.
+     */
+    private function parseHours(mixed $value): ?float
+    {
+        if (is_int($value) || is_float($value)) {
+            $value = (string)$value;
+        }
+        if (!is_string($value)) {
+            return null;
+        }
+        $value = str_replace(',', '.', trim($value));
+        if (preg_match('/^\d+(\.\d+)?$/', $value) !== 1) {
+            return null;
+        }
+        $hours = (float)$value;
+        // Beyond this, the expiry timestamp would overflow the database column
+        return $hours <= 100_000 ? $hours : null;
     }
 
     private function readExtensionSetting(string $name): mixed
