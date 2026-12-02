@@ -59,13 +59,7 @@ class InlineParentService
         if ($this->getWorkspaceId() === 0) {
             return [];
         }
-
-        $relations = array_filter(
-            $this->getRelations(),
-            static fn(array $relation): bool => $relation['childTable'] === $table && $relation['foreignTableField'] === null
-        );
-        $sharedPairs = $this->getSharedChildTables()[$table] ?? [];
-        if ($relations === [] && $sharedPairs === []) {
+        if (!$this->canHaveParents($table)) {
             return [];
         }
 
@@ -77,6 +71,26 @@ class InlineParentService
         if (!is_array($row)) {
             return [];
         }
+
+        return $this->findParentsOfRow($table, $row);
+    }
+
+    /**
+     * The inline parents a record names in its foreign fields, as given in $row.
+     *
+     * For a record that is not stored yet, or not in this state: the row a write is
+     * about to produce (e.g. a new tt_content with tx_news_related_news set).
+     *
+     * @param array<string, mixed> $row
+     * @return list<array{table: string, uid: int}>
+     */
+    public function findParentsOfRow(string $table, array $row): array
+    {
+        $relations = array_filter(
+            $this->getRelations(),
+            static fn(array $relation): bool => $relation['childTable'] === $table && $relation['foreignTableField'] === null
+        );
+        $sharedPairs = $this->getSharedChildTables()[$table] ?? [];
 
         $parents = [];
         foreach ($relations as $relation) {
@@ -104,6 +118,16 @@ class InlineParentService
         }
 
         return array_values($parents);
+    }
+
+    protected function canHaveParents(string $table): bool
+    {
+        foreach ($this->getRelations() as $relation) {
+            if ($relation['childTable'] === $table && $relation['foreignTableField'] === null) {
+                return true;
+            }
+        }
+        return isset($this->getSharedChildTables()[$table]);
     }
 
     /**
