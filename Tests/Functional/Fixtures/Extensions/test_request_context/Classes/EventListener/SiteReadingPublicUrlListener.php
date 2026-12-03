@@ -12,6 +12,7 @@ use TYPO3\CMS\Core\Resource\Event\GeneratePublicUrlForResourceEvent;
  * Reads the site of a backend request without a null check while a public
  * file URL is generated, like EXT:secure_downloads does for protected files:
  * the core backend SiteResolver guarantees a site attribute (NullSite at least).
+ * Every upload test that builds a public URL for its response covers it.
  */
 final class SiteReadingPublicUrlListener
 {
