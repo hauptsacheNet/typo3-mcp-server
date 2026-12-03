@@ -13,3 +13,9 @@ services:
       - name: event.listener
         event: TYPO3\CMS\Core\Resource\Event\AfterFileAddedEvent
         identifier: 'test-request-context/translating-file-added'
+
+  Hn\TestRequestContext\EventListener\SiteReadingPublicUrlListener:
+    tags:
+      - name: event.listener
+        event: TYPO3\CMS\Core\Resource\Event\GeneratePublicUrlForResourceEvent
+        identifier: 'test-request-context/site-reading-public-url'

@@ -23,6 +23,7 @@ use TYPO3\CMS\Core\Http\Stream;
 use TYPO3\CMS\Core\Http\Uri;
 use TYPO3\CMS\Core\Information\Typo3Version;
 use TYPO3\CMS\Core\Resource\StorageRepository;
+use TYPO3\CMS\Core\Site\Entity\SiteInterface;
 use TYPO3\CMS\Core\Utility\GeneralUtility;
 
 /**
@@ -84,6 +85,8 @@ class RequestGlobalTest extends AbstractFunctionalTest
         $this->assertSame($path, $published->getUri()->getPath());
         $this->assertTrue(ApplicationType::fromRequest($published)->isBackend());
         $this->assertInstanceOf(NormalizedParams::class, $published->getAttribute('normalizedParams'));
+        // The core backend SiteResolver always attaches a site (NullSite at least)
+        $this->assertInstanceOf(SiteInterface::class, $published->getAttribute('site'));
     }
 
     public function testUnrelatedPathLeavesTheRequestUntouched(): void
@@ -197,6 +200,27 @@ class RequestGlobalTest extends AbstractFunctionalTest
 
         $this->assertTrue($result['isError'] ?? false, json_encode($result));
         $this->assertFileDoesNotExist(Environment::getPublicPath() . '/fileadmin/secret/editor.txt');
+    }
+
+    /**
+     * The fixture listener reads the site of the backend request while the
+     * endpoint builds the public URL for its response, like EXT:secure_downloads
+     * does for protected file types.
+     */
+    public function testPreSignedUploadWithASiteReadingListenerRunsThroughTheUploadEndpoint(): void
+    {
+        $this->createFileStorage();
+        $this->setUpBackendUser(1);
+        $service = GeneralUtility::makeInstance(FileUploadService::class);
+        $token = $service->createUploadToken($service->resolveTargetFolder('/user_upload/'), 'offer.pdf')['token'];
+        unset($GLOBALS['BE_USER']);
+
+        $request = $this->createRequest('/mcp_upload', 'PUT', body: "%PDF-1.7\n%%EOF\n", headers: ['Authorization' => 'Bearer ' . $token]);
+
+        $response = $this->middleware()->process($request, $this->sentinelHandler());
+
+        $this->assertSame(201, $response->getStatusCode(), (string)$response->getBody());
+        $this->assertStringContainsString('offer.pdf', (string)$response->getBody());
     }
 
     public function testPreSignedUploadWithATranslatingListenerRunsThroughTheUploadEndpoint(): void
