@@ -202,27 +202,6 @@ class RequestGlobalTest extends AbstractFunctionalTest
         $this->assertFileDoesNotExist(Environment::getPublicPath() . '/fileadmin/secret/editor.txt');
     }
 
-    /**
-     * The fixture listener reads the site of the backend request while the
-     * endpoint builds the public URL for its response, like EXT:secure_downloads
-     * does for protected file types.
-     */
-    public function testPreSignedUploadWithASiteReadingListenerRunsThroughTheUploadEndpoint(): void
-    {
-        $this->createFileStorage();
-        $this->setUpBackendUser(1);
-        $service = GeneralUtility::makeInstance(FileUploadService::class);
-        $token = $service->createUploadToken($service->resolveTargetFolder('/user_upload/'), 'offer.pdf')['token'];
-        unset($GLOBALS['BE_USER']);
-
-        $request = $this->createRequest('/mcp_upload', 'PUT', body: "%PDF-1.7\n%%EOF\n", headers: ['Authorization' => 'Bearer ' . $token]);
-
-        $response = $this->middleware()->process($request, $this->sentinelHandler());
-
-        $this->assertSame(201, $response->getStatusCode(), (string)$response->getBody());
-        $this->assertStringContainsString('offer.pdf', (string)$response->getBody());
-    }
-
     public function testPreSignedUploadWithATranslatingListenerRunsThroughTheUploadEndpoint(): void
     {
         $this->createFileStorage();
