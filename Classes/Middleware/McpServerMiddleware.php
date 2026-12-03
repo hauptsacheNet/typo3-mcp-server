@@ -22,6 +22,7 @@ use TYPO3\CMS\Core\Context\Context;
 use TYPO3\CMS\Core\Core\SystemEnvironmentBuilder;
 use TYPO3\CMS\Core\Http\Response;
 use TYPO3\CMS\Core\Http\Stream;
+use TYPO3\CMS\Core\Routing\SiteMatcher;
 use TYPO3\CMS\Core\Utility\GeneralUtility;
 
 /**
@@ -60,8 +61,15 @@ class McpServerMiddleware implements MiddlewareInterface
         // RequestHandler that usually publishes the request never runs for them.
         // Tools act as an authenticated backend user, and a frontend-typed request
         // without site, language and TypoScript breaks Extbase and Locales.
+        // This middleware runs before the backend site resolver, which always
+        // attaches a site, and listeners rely on that (EXT:secure_downloads calls
+        // getRootPageId() on it while generating public file URLs). Resolve it the
+        // same way: these requests are bound to no page, which yields the NullSite.
         if ($path === '/mcp' || $path === '/mcp_upload') {
             $request = $request->withAttribute('applicationType', SystemEnvironmentBuilder::REQUESTTYPE_BE);
+            if ($request->getAttribute('site') === null) {
+                $request = $request->withAttribute('site', GeneralUtility::makeInstance(SiteMatcher::class)->matchByPageId(0));
+            }
             $GLOBALS['TYPO3_REQUEST'] = $request;
         }
 
