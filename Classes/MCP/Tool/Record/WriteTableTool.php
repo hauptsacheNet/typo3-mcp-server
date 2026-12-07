@@ -1750,6 +1750,14 @@ class WriteTableTool extends AbstractRecordTool
      * container instead, which the page layout and mod.SHARED.colPos_list do not
      * cover. Their column must be one the container grid offers. An element that
      * leaves its container counts as placed in a page column.
+     *
+     * Inline children are in no page column at all: the content elements of a news
+     * record, a product or a reference (tx_news_related_news and the like) belong
+     * to their parent's inline field. The page module does not show them, and
+     * FormEngine does not check their column when they are added in the parent's
+     * form. Record folders close every column with mod.SHARED.colPos_list = -1,
+     * which must not block the content elements of their records. An element
+     * that leaves its parent counts as placed in a page column.
      */
     protected function validateColumnPlacement(
         array $data,
@@ -1771,10 +1779,17 @@ class WriteTableTool extends AbstractRecordTool
         $colPos = (int)$colPos;
         $containerUid = (int)($record['tx_container_parent'] ?? 0);
 
+        if ($this->inlineParentService->findParentsOfRow('tt_content', $record) !== []) {
+            return null;
+        }
+
         $pageChanged = $currentRecord !== null && (int)($currentRecord['pid'] ?? 0) !== $pageId;
+        // An element that leaves its inline parent becomes page content, like one
+        // that leaves its container.
         $columnChanged = $currentRecord === null
             || (int)($currentRecord['colPos'] ?? 0) !== $colPos
-            || (int)($currentRecord['tx_container_parent'] ?? 0) !== $containerUid;
+            || (int)($currentRecord['tx_container_parent'] ?? 0) !== $containerUid
+            || $this->inlineParentService->findParentsOfRow('tt_content', $currentRecord) !== [];
         if ($action !== 'create' && !$pageChanged && !$columnChanged) {
             return null;
         }
@@ -1826,7 +1841,9 @@ class WriteTableTool extends AbstractRecordTool
             $colPos,
             $pageId,
             $placeable === []
-                ? 'No column of this page is open for new content.'
+                ? 'No column of this page is open for new content. If the element belongs to a record '
+                    . '(e.g. the content elements of a news record), set the field that links it to that '
+                    . 'record (e.g. tx_news_related_news) in the same write.'
                 : 'Use one of these columns: ' . implode(', ', array_map($describe, $placeable)) . '.'
         );
     }

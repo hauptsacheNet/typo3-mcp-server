@@ -361,7 +361,12 @@ column select still place content in columns. Their values are checked against t
 (the columns of the page's backend layout). Whenever an element is placed (create, new column, move to another
 page, where it keeps its column, or out of a container) that column must exist on the page and pass
 `mod.SHARED.colPos_list`. Children of b13/container elements are the exception: their column must be one of
-their container's grid, and the page layout and `colPos_list` do not apply. A `position` of `after:N` /
+their container's grid, and the page layout and `colPos_list` do not apply. Inline children (the content
+elements of a news record, a product or a reference, recognized from any inline relation with a `foreign_field`
+to tt_content) sit in their parent's inline field, not in a page column, so the placement check skips them; a
+given `colPos` is still checked against the select items. Record folders close every column with
+`colPos_list = -1`, which must not block their records' content elements. An element that leaves its parent
+counts as placed in a page column. A `position` of `after:N` /
 `before:N` places the record on N's page, whatever `pid` says, so all checks of the write run for that page.
 
 ## What's Not Yet Implemented
