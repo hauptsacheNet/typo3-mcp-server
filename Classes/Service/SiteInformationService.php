@@ -106,31 +106,30 @@ class SiteInformationService
     }
 
     /**
-     * Get all configured domains from TYPO3 sites
+     * The hosts the sites of this instance are reachable under, as GetPage resolves
+     * URLs against them: the base of every site and of each of its languages.
      *
-     * @return array Array of unique domain names
+     * Both are already resolved for the current application context, so a matching
+     * baseVariant has replaced the configured base, and variants meant for other
+     * contexts (a staging host on production) are left out: GetPage would refuse
+     * their URLs. A language may carry a host of its own, as on sites that serve
+     * one domain per country.
+     *
+     * @return list<string>
      */
     public function getAllDomains(): array
     {
-        $sites = $this->siteFinder->getAllSites();
         $domains = [];
 
-        foreach ($sites as $site) {
-            $base = $site->getBase();
-            $host = $base->getHost();
-            
-            // Add main domain if it's not empty and not just a path
-            if (!empty($host) && $host !== '/') {
-                $domains[] = $host;
+        foreach ($this->siteFinder->getAllSites() as $site) {
+            $bases = [$site->getBase()];
+            foreach ($site->getAllLanguages() as $siteLanguage) {
+                $bases[] = $siteLanguage->getBase();
             }
-            
-            // Check if the site has base variants (method may not exist in all TYPO3 versions)
-            if (method_exists($site, 'getBaseVariants')) {
-                foreach ($site->getBaseVariants() ?? [] as $variant) {
-                    $variantHost = $variant->getBase()->getHost();
-                    if (!empty($variantHost) && $variantHost !== '/' && !in_array($variantHost, $domains)) {
-                        $domains[] = $variantHost;
-                    }
+            foreach ($bases as $base) {
+                // A base like "/" or "/en/" has no host of its own
+                if ($base->getHost() !== '') {
+                    $domains[] = $base->getHost();
                 }
             }
         }
