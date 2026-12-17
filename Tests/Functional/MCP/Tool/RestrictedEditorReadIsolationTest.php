@@ -262,6 +262,55 @@ class RestrictedEditorReadIsolationTest extends FunctionalTestCase
     }
 
     /**
+     * A draft in a workspace the editor is not a member of sits on a page the
+     * editor may read. Editing it must be refused like a missing record, so
+     * neither the error messages nor the search string reveal its content.
+     */
+    #[DataProvider('foreignWorkspaceSearchStringProvider')]
+    public function testSearchReplaceOnForeignWorkspaceVersionRevealsNothing(string $search): void
+    {
+        $versionUid = $this->insertForeignWorkspaceVersion(self::HTML_ELEMENT_UID, 'Geheim Geheim');
+
+        $result = (new WriteTableTool())->execute([
+            'action' => 'update',
+            'table' => 'tt_content',
+            'uid' => $versionUid,
+            'data' => ['bodytext' => [['search' => $search, 'replace' => 'x']]],
+        ]);
+
+        $this->assertTrue($result->isError, json_encode($result->jsonSerialize()));
+        $this->assertSame(
+            "Record {$versionUid} not found in table 'tt_content'",
+            str_replace('Invalid input: ', '', $result->content[0]->text)
+        );
+    }
+
+    public static function foreignWorkspaceSearchStringProvider(): array
+    {
+        return [
+            'present once' => ['Geheim Geheim'],
+            'present twice' => ['Geheim'],
+            'absent' => ['absent text'],
+        ];
+    }
+
+    public function testUpdateOfForeignWorkspaceVersionIsRefusedAsMissing(): void
+    {
+        $versionUid = $this->insertForeignWorkspaceVersion(self::HTML_ELEMENT_UID, 'Geheim');
+
+        $result = (new WriteTableTool())->execute([
+            'action' => 'update',
+            'table' => 'tt_content',
+            'uid' => $versionUid,
+            'data' => ['bodytext' => 'Overwritten'],
+        ]);
+
+        $this->assertTrue($result->isError, json_encode($result->jsonSerialize()));
+        $this->assertStringContainsString("Record {$versionUid} not found", $result->content[0]->text);
+        $this->assertSame('Geheim', $this->fetchRawRecord('tt_content', $versionUid)['bodytext']);
+    }
+
+    /**
      * The record lives inside the mount, but on a subpage without show
      * permission. It must be refused before any field is checked, so neither
      * the field checks (which depend on the record's type and page) nor the

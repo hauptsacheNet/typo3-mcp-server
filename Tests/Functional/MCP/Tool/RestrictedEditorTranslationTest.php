@@ -54,6 +54,21 @@ class RestrictedEditorTranslationTest extends FunctionalTestCase
         ];
     }
 
+    public function testTranslateOfForeignWorkspaceVersionIsRefusedAsMissing(): void
+    {
+        $versionUid = $this->insertForeignWorkspaceVersion(self::HTML_ELEMENT_UID, 'Geheim');
+
+        $result = (new WriteTableTool())->execute([
+            'action' => 'translate',
+            'table' => 'tt_content',
+            'uid' => $versionUid,
+            'data' => ['sys_language_uid' => 'de'],
+        ]);
+
+        $this->assertTrue($result->isError, json_encode($result->jsonSerialize()));
+        $this->assertSame('Record not found', $result->content[0]->text);
+    }
+
     #[DataProvider('targetLanguageProvider')]
     public function testTranslateHtmlElementCreatesConnectedTranslationInWorkspace(string $isoCode, int $languageUid): void
     {

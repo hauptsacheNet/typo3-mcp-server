@@ -89,6 +89,24 @@ trait RestrictedEditorTrait
     }
 
     /**
+     * A draft of $liveUid in a workspace the restricted editor is not a member of.
+     */
+    protected function insertForeignWorkspaceVersion(int $liveUid, string $bodytext): int
+    {
+        $row = $this->fetchRawRecord('tt_content', $liveUid);
+        unset($row['uid']);
+        $row['t3ver_oid'] = $liveUid;
+        $row['t3ver_wsid'] = self::EDITORIAL_WORKSPACE_UID + 1;
+        $row['t3ver_state'] = 0;
+        $row['bodytext'] = $bodytext;
+
+        $connection = GeneralUtility::makeInstance(ConnectionPool::class)->getConnectionForTable('tt_content');
+        $connection->insert('tt_content', $row);
+
+        return (int)$connection->lastInsertId();
+    }
+
+    /**
      * Every row of the table that lives in the live workspace.
      *
      * @return array<int, array>
