@@ -9,6 +9,7 @@ use Hn\McpServer\Service\LanguageService;
 use Hn\McpServer\Service\SiteInformationService;
 use TYPO3\CMS\Core\Database\ConnectionPool;
 use TYPO3\CMS\Core\Utility\GeneralUtility;
+use Hn\McpServer\Tests\Functional\Traits\RestrictedEditorTrait;
 use TYPO3\TestingFramework\Core\Functional\FunctionalTestCase;
 
 /**
@@ -17,6 +18,8 @@ use TYPO3\TestingFramework\Core\Functional\FunctionalTestCase;
  */
 class GetPageTreeLimitTest extends FunctionalTestCase
 {
+    use RestrictedEditorTrait;
+
     protected array $coreExtensionsToLoad = [
         'workspaces',
         'frontend',
@@ -77,7 +80,43 @@ class GetPageTreeLimitTest extends FunctionalTestCase
         $text = $this->createSmallBudgetTool()->execute(['startPage' => 0, 'depth' => 3])->content[0]->text;
 
         $this->assertStringContainsString('[202]', $text);
-        $this->assertStringContainsString('4 more pages not listed (use ReadTable on "pages" with pid 101', $text);
+        // What the small branch leaves over goes to the large one
+        $this->assertStringContainsString('[104]', $text);
+        $this->assertStringContainsString('3 more pages not listed (use ReadTable on "pages" with pid 101', $text);
+    }
+
+    public function testBudgetLeftByASmallBranchGoesToALargeOneBeforeAnythingIsCut(): void
+    {
+        // 6 pages in total: exactly the budget, whatever the order of the roots
+        $this->insertPage(101, 0);
+        for ($uid = 102; $uid <= 105; $uid++) {
+            $this->insertPage($uid, 101);
+        }
+        $this->insertPage(201, 0);
+
+        $text = $this->createSmallBudgetTool()->execute(['startPage' => 0, 'depth' => 3])->content[0]->text;
+
+        $this->assertStringContainsString('[105]', $text);
+        $this->assertStringNotContainsString('TRUNCATED', $text);
+        $this->assertStringNotContainsString('more pages not listed', $text);
+    }
+
+    public function testRootViewOfARestrictedEditorPointsToReadTableWithoutPid(): void
+    {
+        $this->importRestrictedEditorFixture();
+        $mounts = [];
+        for ($uid = 101; $uid <= 108; $uid++) {
+            $this->insertPage($uid, 1, perms: 1);
+            $mounts[] = $uid;
+        }
+        GeneralUtility::makeInstance(ConnectionPool::class)->getConnectionForTable('be_groups')
+            ->update('be_groups', ['db_mountpoints' => implode(',', $mounts)], ['uid' => 10]);
+        $this->actAsBackendUser(self::RESTRICTED_EDITOR_UID);
+
+        $text = $this->createSmallBudgetTool()->execute(['startPage' => 0, 'depth' => 1])->content[0]->text;
+
+        $this->assertStringContainsString('- … 2 more pages not listed (use ReadTable on "pages" without a pid filter to list them)', $text);
+        $this->assertStringNotContainsString('with pid 0', $text);
     }
 
     public function testBudgetEndingOnTheTopLevelMarksTheLeftOutPages(): void
@@ -119,7 +158,7 @@ class GetPageTreeLimitTest extends FunctionalTestCase
         };
     }
 
-    private function insertPage(int $uid, int $pid): void
+    private function insertPage(int $uid, int $pid, int $perms = 0): void
     {
         GeneralUtility::makeInstance(ConnectionPool::class)->getConnectionForTable('pages')->insert('pages', [
             'uid' => $uid,
@@ -128,6 +167,7 @@ class GetPageTreeLimitTest extends FunctionalTestCase
             'sorting' => $uid,
             'doktype' => 1,
             'sys_language_uid' => 0,
+            'perms_everybody' => $perms,
         ]);
     }
 }

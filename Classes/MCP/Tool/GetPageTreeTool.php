@@ -10,6 +10,7 @@ use Mcp\Types\CallToolResult;
 use Mcp\Types\TextContent;
 use TYPO3\CMS\Backend\Utility\BackendUtility;
 use TYPO3\CMS\Core\Database\ConnectionPool;
+use TYPO3\CMS\Core\Database\Query\QueryBuilder;
 use TYPO3\CMS\Core\Database\Query\Restriction\DeletedRestriction;
 use TYPO3\CMS\Core\Database\Query\Restriction\WorkspaceRestriction;
 use TYPO3\CMS\Core\Utility\GeneralUtility;
@@ -162,29 +163,67 @@ class GetPageTreeTool extends AbstractRecordTool
     }
 
     /**
-     * Get the page tree
+     * Query builder for pages as the current workspace sees them.
+     *
+     * WorkspaceRestriction: shows live records + workspace-new + move-pointer pages,
+     * but NOT workspace overlays (t3ver_oid>0, t3ver_state≠4) — prevents duplicate
+     * pages appearing for live records that have pending workspace modifications.
+     * WorkspaceDeletePlaceholderRestriction drops live pages that are deleted or
+     * moved in the workspace; a moved page is represented by its move pointer,
+     * which carries the new pid and sorting.
+     * Callers apply workspaceOL() to each record to replace live data with
+     * its workspace-modified version where applicable.
      */
-    protected function getPageTree(int $startPage, int $depth, ?int $languageUid = null): array
+    private function createPageQueryBuilder(): QueryBuilder
     {
-        // Get database connection for pages table
-        $queryBuilder = GeneralUtility::makeInstance(ConnectionPool::class)
-            ->getQueryBuilderForTable('pages');
-
         $currentWorkspace = $GLOBALS['BE_USER']->workspace ?? 0;
-
-        // WorkspaceRestriction: shows live records + workspace-new + move-pointer pages,
-        // but NOT workspace overlays (t3ver_oid>0, t3ver_state≠4) — prevents duplicate
-        // pages appearing for live records that have pending workspace modifications.
-        // WorkspaceDeletePlaceholderRestriction drops live pages that are deleted or
-        // moved in the workspace; a moved page is represented by its move pointer,
-        // which carries the new pid and sorting.
-        // workspaceOL() is applied below to each record to replace live data with
-        // its workspace-modified version where applicable.
+        $queryBuilder = GeneralUtility::makeInstance(ConnectionPool::class)->getQueryBuilderForTable('pages');
         $queryBuilder->getRestrictions()
             ->removeAll()
             ->add(GeneralUtility::makeInstance(DeletedRestriction::class))
             ->add(GeneralUtility::makeInstance(WorkspaceRestriction::class, $currentWorkspace))
             ->add(GeneralUtility::makeInstance(WorkspaceDeletePlaceholderRestriction::class, $currentWorkspace));
+
+        return $queryBuilder;
+    }
+
+    /**
+     * Number of default-language subpages per parent, one query for all of them.
+     * Counts pages the user may not read too, so it only orders and skips work.
+     *
+     * @param int[] $parentUids
+     * @return array<int, int>
+     */
+    private function countChildren(array $parentUids): array
+    {
+        if ($parentUids === []) {
+            return [];
+        }
+        $queryBuilder = $this->createPageQueryBuilder();
+        $rows = $queryBuilder->select('pid')
+            ->addSelectLiteral('COUNT(*) AS children')
+            ->from('pages')
+            ->where(
+                $queryBuilder->expr()->in('pid', $queryBuilder->createNamedParameter($parentUids, ArrayParameterType::INTEGER)),
+                $queryBuilder->expr()->eq('sys_language_uid', $queryBuilder->createNamedParameter(0, ParameterType::INTEGER))
+            )
+            ->groupBy('pid')
+            ->executeQuery()
+            ->fetchAllAssociative();
+
+        return array_column(array_map(
+            static fn(array $row): array => [(int)$row['pid'], (int)$row['children']],
+            $rows
+        ), 1, 0);
+    }
+
+    /**
+     * Get the page tree
+     */
+    protected function getPageTree(int $startPage, int $depth, ?int $languageUid = null): array
+    {
+        $queryBuilder = $this->createPageQueryBuilder();
+        $currentWorkspace = $GLOBALS['BE_USER']->workspace ?? 0;
 
         // Build the query
         $query = $queryBuilder->select('*')
@@ -307,13 +346,22 @@ class GetPageTreeTool extends AbstractRecordTool
         }
 
         // Listing all siblings comes first, so a large first branch cannot use up the
-        // budget of the ones after it: every subtree gets an equal share of what is
-        // left, and what a subtree does not use goes back to the pool.
-        $unexpanded = count($pageTree);
-        foreach ($pageTree as $key => $pageData) {
-            $uid = $pageData['uid'];
+        // budget of the ones after it. Subtrees are then filled smallest first, each
+        // with an equal share of what is left, so what a small subtree does not need
+        // goes to the larger ones that follow.
+        $childCounts = $depth > 1 ? $this->countChildren(array_column($pageTree, 'uid')) : [];
+        $order = array_keys($pageTree);
+        usort($order, static fn(int $a, int $b): int => ($childCounts[$pageTree[$a]['uid']] ?? 0) <=> ($childCounts[$pageTree[$b]['uid']] ?? 0));
+
+        $unexpanded = count($order);
+        foreach ($order as $key) {
+            $uid = $pageTree[$key]['uid'];
             $share = $depth > 1 ? intdiv($this->remainingPages, $unexpanded) : 0;
             $unexpanded--;
+
+            if ($depth > 1 && ($childCounts[$uid] ?? 0) === 0) {
+                continue;
+            }
 
             if ($share > 0) {
                 $pool = $this->remainingPages;
@@ -337,15 +385,7 @@ class GetPageTreeTool extends AbstractRecordTool
      */
     protected function countSubpages(int $pageId): int
     {
-        $queryBuilder = GeneralUtility::makeInstance(ConnectionPool::class)
-            ->getQueryBuilderForTable('pages');
-
-        $currentWorkspace = $GLOBALS['BE_USER']->workspace ?? 0;
-        $queryBuilder->getRestrictions()
-            ->removeAll()
-            ->add(GeneralUtility::makeInstance(DeletedRestriction::class))
-            ->add(GeneralUtility::makeInstance(WorkspaceRestriction::class, $currentWorkspace))
-            ->add(GeneralUtility::makeInstance(WorkspaceDeletePlaceholderRestriction::class, $currentWorkspace));
+        $queryBuilder = $this->createPageQueryBuilder();
 
         $query = $queryBuilder->count('uid')
             ->from('pages')
@@ -539,7 +579,11 @@ class GetPageTreeTool extends AbstractRecordTool
         if ($omitted === 0) {
             return '';
         }
-        return str_repeat('  ', $level) . '- … ' . $omitted . ' more pages not listed (use ReadTable on "pages" with pid ' . $parentUid . ' to list them)' . PHP_EOL;
+        // A restricted user's root view lists the mount roots, which are not the pages with pid 0
+        $where = $parentUid === 0 && GeneralUtility::makeInstance(PageAccessService::class)->isRestricted()
+            ? 'without a pid filter'
+            : 'with pid ' . $parentUid;
+        return str_repeat('  ', $level) . '- … ' . $omitted . ' more pages not listed (use ReadTable on "pages" ' . $where . ' to list them)' . PHP_EOL;
     }
 
     private function getTruncationHint(): string
