@@ -176,16 +176,12 @@ class GetPageTreeTool extends AbstractRecordTool
             ->from('pages');
 
         // Non-admin users only see their DB mounts: the readable mount roots take
-        // the place of the root level, and every level is limited to readable pages
+        // the place of the root level, and every level is limited to readable pages.
+        // The query is limited to one parent, so the rows are filtered in PHP below
+        // instead of repeating the list of all readable pages in the SQL.
         $pageAccess = GeneralUtility::makeInstance(PageAccessService::class);
-        if ($pageAccess->isRestricted()) {
-            if ($startPage !== 0 && !$pageAccess->isPageReadable($startPage)) {
-                throw new \InvalidArgumentException('Page not found or outside your page mounts: ' . $startPage);
-            }
-            $restriction = $pageAccess->buildRecordRestriction($queryBuilder, 'pages');
-            if ($restriction !== null) {
-                $query->andWhere($restriction);
-            }
+        if ($pageAccess->isRestricted() && $startPage !== 0 && !$pageAccess->isPageReadable($startPage)) {
+            throw new \InvalidArgumentException('Page not found or outside your page mounts: ' . $startPage);
         }
 
         // Filter by pid (parent ID) for the starting page
@@ -218,7 +214,10 @@ class GetPageTreeTool extends AbstractRecordTool
         $query->orderBy('sorting');
 
         // Execute the query
-        $pages = $query->executeQuery()->fetchAllAssociative();
+        $pages = array_values(array_filter(
+            $query->executeQuery()->fetchAllAssociative(),
+            $pageAccess->isPageRowReadable(...)
+        ));
 
         $pageRepository = $languageUid !== null && $languageUid > 0
             ? $this->createLanguageOverlayRepository($languageUid)
@@ -312,18 +311,20 @@ class GetPageTreeTool extends AbstractRecordTool
             ->add(GeneralUtility::makeInstance(WorkspaceRestriction::class, $currentWorkspace))
             ->add(GeneralUtility::makeInstance(WorkspaceDeletePlaceholderRestriction::class, $currentWorkspace));
 
-        $query = $queryBuilder->count('uid')
-            ->from('pages')
+        $pageAccess = GeneralUtility::makeInstance(PageAccessService::class);
+        $query = $queryBuilder->from('pages')
             ->where(
                 $queryBuilder->expr()->eq('pid', $queryBuilder->createNamedParameter($pageId, ParameterType::INTEGER)),
                 $queryBuilder->expr()->eq('sys_language_uid', $queryBuilder->createNamedParameter(0, ParameterType::INTEGER))
             );
-        $restriction = GeneralUtility::makeInstance(PageAccessService::class)->buildRecordRestriction($queryBuilder, 'pages');
-        if ($restriction !== null) {
-            $query->andWhere($restriction);
+
+        if (!$pageAccess->isRestricted()) {
+            return (int)$query->count('uid')->executeQuery()->fetchOne();
         }
 
-        return (int)$query->executeQuery()->fetchOne();
+        // Which subpages are readable is decided in PHP, see getPageTree()
+        $subpages = $query->select('*')->executeQuery()->fetchAllAssociative();
+        return count(array_filter($subpages, $pageAccess->isPageRowReadable(...)));
     }
     
 

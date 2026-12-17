@@ -405,7 +405,7 @@ class GetPageTool extends AbstractRecordTool
         // Always include hidden records (like the TYPO3 backend does)
         $queryBuilder = $this->createRecordQueryBuilder($table);
 
-        $restriction = GeneralUtility::makeInstance(PageAccessService::class)->buildRecordRestriction($queryBuilder, $table);
+        $restriction = GeneralUtility::makeInstance(PageAccessService::class)->buildRecordRestrictionOnPage($queryBuilder, $table, $pageId);
 
         // First, get the total count of records
         $countQueryBuilder = clone $queryBuilder;
