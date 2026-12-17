@@ -10,6 +10,7 @@ use Mcp\Types\CallToolResult;
 use Mcp\Types\TextContent;
 use TYPO3\CMS\Backend\Utility\BackendUtility;
 use TYPO3\CMS\Core\Database\ConnectionPool;
+use TYPO3\CMS\Core\Database\Query\QueryBuilder;
 use TYPO3\CMS\Core\Database\Query\Restriction\DeletedRestriction;
 use TYPO3\CMS\Core\Database\Query\Restriction\WorkspaceRestriction;
 use TYPO3\CMS\Core\Utility\GeneralUtility;
@@ -27,6 +28,19 @@ use Hn\McpServer\Database\Query\Restriction\WorkspaceDeletePlaceholderRestrictio
  */
 class GetPageTreeTool extends AbstractRecordTool
 {
+    /** Deeper levels are counted, not listed, however large "depth" is */
+    protected const MAX_DEPTH = 10;
+
+    /** Pages listed per call; the rest of a large site is reached with a deeper startPage */
+    protected const MAX_PAGES = 500;
+
+    private int $remainingPages = 0;
+    private bool $truncated = false;
+    private bool $depthCapped = false;
+
+    /** @var array<int, int> Siblings left out of a level because the budget ran out, by parent uid */
+    private array $omittedPages = [];
+
     protected SiteInformationService $siteInformationService;
     protected LanguageService $languageService;
     protected RecordUrlService $recordUrlService;
@@ -47,7 +61,7 @@ class GetPageTreeTool extends AbstractRecordTool
     public function getSchema(): array
     {
         $schema = [
-            'description' => 'Get the TYPO3 page tree structure as a readable text tree.Essential for understanding page hierarchy before creating new pages, finding pages by their position, and verifying parent-child relationships. '
+            'description' => 'Get the TYPO3 page tree structure as a readable text tree.Essential for understanding page hierarchy before creating new pages, finding pages by their position, and verifying parent-child relationships. Large trees are cut after ' . static::MAX_PAGES . ' pages (the output says so). '
                 . 'Each page shows its URL' . ($this->recordUrlService->isPreviewLinkEnabled() ? '; pages with unpublished changes also show a temporary preview URL that displays them without login.' : '.'),
             'inputSchema' => [
                 'type' => 'object',
@@ -58,7 +72,9 @@ class GetPageTreeTool extends AbstractRecordTool
                     ],
                     'depth' => [
                         'type' => 'integer',
-                        'description' => 'The depth of pages to retrieve (default: 3)',
+                        'description' => 'The depth of pages to retrieve (default: 3, max: ' . static::MAX_DEPTH . ')',
+                        'minimum' => 1,
+                        'maximum' => static::MAX_DEPTH,
                     ],
                 ],
                 'required' => ['startPage'],
@@ -94,7 +110,12 @@ class GetPageTreeTool extends AbstractRecordTool
         $this->tableAccessService->validateTableAccess('pages');
 
         $startPage = (int)($params['startPage'] ?? 0);
-        $depth = (int)($params['depth'] ?? 3);
+        $requestedDepth = (int)($params['depth'] ?? 3);
+        $depth = max(1, min($requestedDepth, static::MAX_DEPTH));
+        $this->remainingPages = static::MAX_PAGES;
+        $this->truncated = false;
+        $this->depthCapped = $requestedDepth > static::MAX_DEPTH;
+        $this->omittedPages = [];
         $languageUid = null;
 
         // Handle language parameter if provided
@@ -130,20 +151,70 @@ class GetPageTreeTool extends AbstractRecordTool
         $recordCounts = $this->getRecordCounts($pageUids);
         
         // Get plugin hints for all pages
-        $pluginHints = [];
-        foreach ($pageUids as $uid) {
-            $hint = $this->getPluginStorageHints($uid);
-            if ($hint) {
-                $pluginHints[$uid] = $hint;
-            }
-        }
-        
-        // Convert the page tree to a text-based tree with indentation
-        $textTree = $this->renderTextTree($pageTree, 0, $languageUid, $recordCounts, $pluginHints);
+        $pluginHints = $this->getPluginStorageHints($pageUids);
 
-        $textTree = $this->getWorkspaceHint() . $this->getLanguageHint($languageUid) . $textTree;
+        // Convert the page tree to a text-based tree with indentation
+        $textTree = $this->renderTextTree($pageTree, 0, $languageUid, $recordCounts, $pluginHints)
+            . $this->renderOmittedPages($startPage, 0);
+
+        $textTree = $this->getWorkspaceHint() . $this->getLanguageHint($languageUid) . $this->getTruncationHint() . $textTree;
 
         return new CallToolResult([new TextContent($textTree)]);
+    }
+
+    /**
+     * Query builder for pages as the current workspace sees them.
+     *
+     * WorkspaceRestriction: shows live records + workspace-new + move-pointer pages,
+     * but NOT workspace overlays (t3ver_oid>0, t3ver_state≠4) — prevents duplicate
+     * pages appearing for live records that have pending workspace modifications.
+     * WorkspaceDeletePlaceholderRestriction drops live pages that are deleted or
+     * moved in the workspace; a moved page is represented by its move pointer,
+     * which carries the new pid and sorting.
+     * Callers apply workspaceOL() to each record to replace live data with
+     * its workspace-modified version where applicable.
+     */
+    private function createPageQueryBuilder(): QueryBuilder
+    {
+        $currentWorkspace = $GLOBALS['BE_USER']->workspace ?? 0;
+        $queryBuilder = GeneralUtility::makeInstance(ConnectionPool::class)->getQueryBuilderForTable('pages');
+        $queryBuilder->getRestrictions()
+            ->removeAll()
+            ->add(GeneralUtility::makeInstance(DeletedRestriction::class))
+            ->add(GeneralUtility::makeInstance(WorkspaceRestriction::class, $currentWorkspace))
+            ->add(GeneralUtility::makeInstance(WorkspaceDeletePlaceholderRestriction::class, $currentWorkspace));
+
+        return $queryBuilder;
+    }
+
+    /**
+     * Number of default-language subpages per parent, one query for all of them.
+     * Counts pages the user may not read too, so it only orders and skips work.
+     *
+     * @param int[] $parentUids
+     * @return array<int, int>
+     */
+    private function countChildren(array $parentUids): array
+    {
+        if ($parentUids === []) {
+            return [];
+        }
+        $queryBuilder = $this->createPageQueryBuilder();
+        $rows = $queryBuilder->select('pid')
+            ->addSelectLiteral('COUNT(*) AS children')
+            ->from('pages')
+            ->where(
+                $queryBuilder->expr()->in('pid', $queryBuilder->createNamedParameter($parentUids, ArrayParameterType::INTEGER)),
+                $queryBuilder->expr()->eq('sys_language_uid', $queryBuilder->createNamedParameter(0, ParameterType::INTEGER))
+            )
+            ->groupBy('pid')
+            ->executeQuery()
+            ->fetchAllAssociative();
+
+        return array_column(array_map(
+            static fn(array $row): array => [(int)$row['pid'], (int)$row['children']],
+            $rows
+        ), 1, 0);
     }
 
     /**
@@ -151,25 +222,8 @@ class GetPageTreeTool extends AbstractRecordTool
      */
     protected function getPageTree(int $startPage, int $depth, ?int $languageUid = null): array
     {
-        // Get database connection for pages table
-        $queryBuilder = GeneralUtility::makeInstance(ConnectionPool::class)
-            ->getQueryBuilderForTable('pages');
-
+        $queryBuilder = $this->createPageQueryBuilder();
         $currentWorkspace = $GLOBALS['BE_USER']->workspace ?? 0;
-
-        // WorkspaceRestriction: shows live records + workspace-new + move-pointer pages,
-        // but NOT workspace overlays (t3ver_oid>0, t3ver_state≠4) — prevents duplicate
-        // pages appearing for live records that have pending workspace modifications.
-        // WorkspaceDeletePlaceholderRestriction drops live pages that are deleted or
-        // moved in the workspace; a moved page is represented by its move pointer,
-        // which carries the new pid and sorting.
-        // workspaceOL() is applied below to each record to replace live data with
-        // its workspace-modified version where applicable.
-        $queryBuilder->getRestrictions()
-            ->removeAll()
-            ->add(GeneralUtility::makeInstance(DeletedRestriction::class))
-            ->add(GeneralUtility::makeInstance(WorkspaceRestriction::class, $currentWorkspace))
-            ->add(GeneralUtility::makeInstance(WorkspaceDeletePlaceholderRestriction::class, $currentWorkspace));
 
         // Build the query
         $query = $queryBuilder->select('*')
@@ -226,7 +280,7 @@ class GetPageTreeTool extends AbstractRecordTool
 
         // Process the result
         $pageTree = [];
-        foreach ($pages as $page) {
+        foreach ($pages as $index => $page) {
             // Apply workspace overlay: replaces live record data with workspace-modified
             // version, or returns false if the page is a delete-placeholder in this workspace.
             if ($currentWorkspace > 0) {
@@ -236,6 +290,13 @@ class GetPageTreeTool extends AbstractRecordTool
                     continue;
                 }
             }
+
+            if ($this->remainingPages <= 0) {
+                $this->omittedPages[$startPage] = count($pages) - $index;
+                $this->truncated = true;
+                break;
+            }
+            $this->remainingPages--;
 
             // After workspaceOL(): overlay records have uid swapped to the live record's uid.
             // A move pointer selected directly (page moved here in the workspace) has no
@@ -281,17 +342,39 @@ class GetPageTreeTool extends AbstractRecordTool
                 }
             }
 
-            // Check if there are subpages if depth > 1
-            if ($depth > 1) {
-                $subpages = $this->getPageTree((int)$page['uid'], $depth - 1, $languageUid);
-                $pageData['subpages'] = $subpages;
-                $pageData['subpageCount'] = count($subpages);
-            } else {
-                // We're at max depth, count the number of subpages
-                $pageData['subpageCount'] = $this->countSubpages((int)$page['uid']);
+            $pageTree[] = $pageData;
+        }
+
+        // Listing all siblings comes first, so a large first branch cannot use up the
+        // budget of the ones after it. Subtrees are then filled smallest first, each
+        // with an equal share of what is left, so what a small subtree does not need
+        // goes to the larger ones that follow.
+        $childCounts = $depth > 1 ? $this->countChildren(array_column($pageTree, 'uid')) : [];
+        $order = array_keys($pageTree);
+        usort($order, static fn(int $a, int $b): int => ($childCounts[$pageTree[$a]['uid']] ?? 0) <=> ($childCounts[$pageTree[$b]['uid']] ?? 0));
+
+        $unexpanded = count($order);
+        foreach ($order as $key) {
+            $uid = $pageTree[$key]['uid'];
+            $share = $depth > 1 ? intdiv($this->remainingPages, $unexpanded) : 0;
+            $unexpanded--;
+
+            if ($depth > 1 && ($childCounts[$uid] ?? 0) === 0) {
+                continue;
             }
 
-            $pageTree[] = $pageData;
+            if ($share > 0) {
+                $pool = $this->remainingPages;
+                $this->remainingPages = $share;
+                $subpages = $this->getPageTree($uid, $depth - 1, $languageUid);
+                $this->remainingPages = $pool - ($share - $this->remainingPages);
+                $pageTree[$key]['subpages'] = $subpages;
+                $pageTree[$key]['subpageCount'] = count($subpages) + ($this->omittedPages[$uid] ?? 0);
+            } else {
+                // Max depth or no budget left: count the subpages instead of listing them
+                $pageTree[$key]['subpageCount'] = $this->countSubpages($uid);
+                $this->truncated = $this->truncated || ($depth > 1 && $pageTree[$key]['subpageCount'] > 0);
+            }
         }
 
         return $pageTree;
@@ -302,15 +385,7 @@ class GetPageTreeTool extends AbstractRecordTool
      */
     protected function countSubpages(int $pageId): int
     {
-        $queryBuilder = GeneralUtility::makeInstance(ConnectionPool::class)
-            ->getQueryBuilderForTable('pages');
-
-        $currentWorkspace = $GLOBALS['BE_USER']->workspace ?? 0;
-        $queryBuilder->getRestrictions()
-            ->removeAll()
-            ->add(GeneralUtility::makeInstance(DeletedRestriction::class))
-            ->add(GeneralUtility::makeInstance(WorkspaceRestriction::class, $currentWorkspace))
-            ->add(GeneralUtility::makeInstance(WorkspaceDeletePlaceholderRestriction::class, $currentWorkspace));
+        $queryBuilder = $this->createPageQueryBuilder();
 
         $query = $queryBuilder->count('uid')
             ->from('pages')
@@ -444,20 +519,24 @@ class GetPageTreeTool extends AbstractRecordTool
     }
 
     /**
-     * Get plugin storage hints for a page
+     * Storage hints of news plugins, one query for all pages
+     *
+     * @param int[] $pageIds
+     * @return array<int, string> Hint per page uid, only for pages that have one
      */
-    protected function getPluginStorageHints(int $pageId): string
+    protected function getPluginStorageHints(array $pageIds): array
     {
-        $hints = '';
-        
-        // Query for plugins on this page
+        if ($pageIds === []) {
+            return [];
+        }
+
         $queryBuilder = GeneralUtility::makeInstance(ConnectionPool::class)
             ->getQueryBuilderForTable('tt_content');
-        
+
         $queryBuilder->getRestrictions()
             ->removeAll()
             ->add(GeneralUtility::makeInstance(DeletedRestriction::class));
-        
+
         // Match news plugins on both TYPO3 13 (CType=list, list_type=news_pi1)
         // and TYPO3 14 (CType=news_pi1).
         $newsPluginCondition = TableAccessService::hasPluginSubtypes()
@@ -471,29 +550,55 @@ class GetPageTreeTool extends AbstractRecordTool
             : $queryBuilder->expr()->eq('CType', $queryBuilder->createNamedParameter('news_pi1'));
 
         $plugins = $queryBuilder
-            ->select('*')
+            ->select('pid', 'pi_flexform')
             ->from('tt_content')
             ->where(
-                $queryBuilder->expr()->eq('pid', $queryBuilder->createNamedParameter($pageId, ParameterType::INTEGER)),
+                $queryBuilder->expr()->in('pid', $queryBuilder->createNamedParameter($pageIds, ArrayParameterType::INTEGER)),
                 $newsPluginCondition
             )
+            ->orderBy('uid')
             ->executeQuery()
             ->fetchAllAssociative();
 
+        $hints = [];
         foreach ($plugins as $plugin) {
-            // Check for news plugin with startingpoint configuration
             if (!empty($plugin['pi_flexform'])
                 && preg_match('/<field index="settings\.startingpoint">.*?<value[^>]*>(\d+)<\/value>/s', $plugin['pi_flexform'], $matches)
             ) {
-                $storagePid = (int)$matches[1];
-                $hints .= ' [news plugin → pid:' . $storagePid . ']';
+                $pid = (int)$plugin['pid'];
+                $hints[$pid] = ($hints[$pid] ?? '') . ' [news plugin → pid:' . (int)$matches[1] . ']';
             }
         }
-        
-        // Debug: Remove debug for now
-        // The issue seems to be with the condition or regex
-        
+
         return $hints;
+    }
+
+    private function renderOmittedPages(int $parentUid, int $level): string
+    {
+        $omitted = $this->omittedPages[$parentUid] ?? 0;
+        if ($omitted === 0) {
+            return '';
+        }
+        // A restricted user's root view lists the mount roots, which are not the pages with pid 0
+        $where = $parentUid === 0 && GeneralUtility::makeInstance(PageAccessService::class)->isRestricted()
+            ? 'without a pid filter'
+            : 'with pid ' . $parentUid;
+        return str_repeat('  ', $level) . '- … ' . $omitted . ' more pages not listed (use ReadTable on "pages" ' . $where . ' to list them)' . PHP_EOL;
+    }
+
+    private function getTruncationHint(): string
+    {
+        $reasons = [];
+        if ($this->depthCapped) {
+            $reasons[] = 'depth is capped at ' . static::MAX_DEPTH . ' levels';
+        }
+        if ($this->truncated) {
+            $reasons[] = 'at most ' . static::MAX_PAGES . ' pages are listed; pages whose subpages are not listed show their count, and left-out siblings are marked with "more pages"';
+        }
+        if ($reasons === []) {
+            return '';
+        }
+        return '[TREE TRUNCATED: ' . implode('; ', $reasons) . '. Request a deeper startPage to see more.]' . "\n\n";
     }
 
     /**
@@ -591,6 +696,7 @@ class GetPageTreeTool extends AbstractRecordTool
             
             if (!empty($page['subpages'])) {
                 $result .= $this->renderTextTree($page['subpages'], $level + 1, $languageUid, $recordCounts, $pluginHints);
+                $result .= $this->renderOmittedPages($page['uid'], $level + 1);
             }
         }
         
