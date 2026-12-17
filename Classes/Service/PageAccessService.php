@@ -103,6 +103,54 @@ class PageAccessService implements SingletonInterface
     }
 
     /**
+     * Whether $pageUid is in the set that buildRecordRestriction() lists, so
+     * a record with this pid passes the SQL restriction. Unlike isPageReadable()
+     * this does not map translations or versions to their default page.
+     */
+    public function isReadablePageId(int $pageUid): bool
+    {
+        return !$this->isRestricted() || isset($this->resolve()['pages'][$pageUid]);
+    }
+
+    /**
+     * Whether a row of the pages table passes the restriction that
+     * buildRecordRestriction() builds for it: the page itself, its translation
+     * parent or the live page of a workspace version has to be readable.
+     */
+    public function isPageRowReadable(array $row): bool
+    {
+        if (!$this->isRestricted()) {
+            return true;
+        }
+        $pages = $this->resolve()['pages'];
+        if (isset($pages[(int)($row['uid'] ?? 0)])) {
+            return true;
+        }
+        $transOrigPointerField = $GLOBALS['TCA']['pages']['ctrl']['transOrigPointerField'] ?? '';
+        if ($transOrigPointerField !== '' && isset($pages[(int)($row[$transOrigPointerField] ?? 0)])) {
+            return true;
+        }
+        return !empty($GLOBALS['TCA']['pages']['ctrl']['versioningWS'])
+            && isset($pages[(int)($row['t3ver_oid'] ?? 0)]);
+    }
+
+    /**
+     * Like buildRecordRestriction() for a query that is already limited to
+     * records of the page $pid: when that page is readable, every record on it is,
+     * so the list of all readable pages is not repeated in the SQL.
+     *
+     * Only for queries that also filter on "pid = $pid": without that filter the
+     * restriction would be dropped for records of other pages too.
+     */
+    public function buildRecordRestrictionOnPage(QueryBuilder $queryBuilder, string $table, int $pid): ?string
+    {
+        if ($table !== 'pages' && $pid > 0 && $this->isReadablePageId($pid)) {
+            return null;
+        }
+        return $this->buildRecordRestriction($queryBuilder, $table);
+    }
+
+    /**
      * Whether the user may see a record fetched without buildRecordRestriction().
      */
     public function isRecordReadable(string $table, array $record): bool
