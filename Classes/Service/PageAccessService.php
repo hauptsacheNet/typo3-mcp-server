@@ -18,7 +18,7 @@ use TYPO3\CMS\Core\Utility\GeneralUtility;
 /**
  * Which pages the current backend user may see: the pages inside the user's
  * DB mounts that grant "show" permission, like the page tree of the TYPO3
- * backend. Admins see everything.
+ * backend. Admins see every page, but never the version rows of another workspace.
  *
  * Used by the read tools so a non-admin user cannot read records, pages or
  * search results from outside the DB mounts.
@@ -104,9 +104,16 @@ class PageAccessService implements SingletonInterface
 
     /**
      * Whether the user may see a record fetched without buildRecordRestriction().
+     *
+     * A version row of another workspace is never visible: it carries the pid of
+     * its live record, so the page check alone would let it through.
      */
     public function isRecordReadable(string $table, array $record): bool
     {
+        $recordWorkspace = (int)($record['t3ver_wsid'] ?? 0);
+        if ($recordWorkspace !== 0 && $recordWorkspace !== (int)($this->getBackendUser()?->workspace ?? 0)) {
+            return false;
+        }
         if (!$this->isRestricted() || !isset($GLOBALS['TCA'][$table])) {
             return true;
         }
